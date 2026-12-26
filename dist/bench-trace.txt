@@ -1,0 +1,16 @@
+   209ms  stage=Idle step=0 doc=- fq=false pool=0MB
+   658ms  stage=Idle step=1 doc=huge_10000x10000.jpg fq=true pool=4MB
+  1125ms  stage=Switching step=2 doc=big_8000x8000.jpg fq=true pool=1MB
+  1715ms  stage=SwitchSmallA step=3 doc=huge_10000x10000.jpg fq=true pool=4MB
+  1719ms  stage=SwitchSmallA step=4 doc=huge_10000x10000.jpg fq=true pool=4MB
+  1821ms  stage=SwitchSmallB step=5 doc=02_海浪.jpg fq=false pool=8MB
+  1912ms  stage=PrePan step=6 doc=03_田野.jpg fq=true pool=12MB
+  2508ms  stage=Panning step=7 doc=huge_10000x10000.jpg fq=true pool=4MB
+   213ms  stage=Idle step=0 doc=- fq=false pool=0MB
+   663ms  stage=Idle step=1 doc=huge_10000x10000.jpg fq=true pool=4MB
+  1130ms  stage=Switching step=2 doc=big_8000x8000.jpg fq=true pool=1MB
+  1785ms  stage=SwitchSmallA step=3 doc=huge_10000x10000.jpg fq=true pool=4MB
+  1789ms  stage=SwitchSmallA step=4 doc=huge_10000x10000.jpg fq=true pool=4MB
+  1892ms  stage=SwitchSmallB step=5 doc=02_海浪.jpg fq=false pool=7MB
+  1966ms  stage=PrePan step=6 doc=03_田野.jpg fq=true pool=12MB
+  2528ms  stage=Panning step=7 doc=huge_10000x10000.jpg fq=true pool=4MB

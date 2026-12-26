@@ -1,0 +1,9 @@
+/target
+/_target
+/shots
+/shots2
+/shots3
+/shots4
+/shots5
+/_smoke*.png
+/dist/*.exe

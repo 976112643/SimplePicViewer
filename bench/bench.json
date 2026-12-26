@@ -1,0 +1,23 @@
+{
+  "exe_bytes": 9674752,
+  "window_inner": "1400×868",
+  "cold_start_to_first_frame_ms": 173.9286,
+  "big_decode_ms": 346.4186,
+  "big_to_full_quality_ms": 456.0053,
+  "big_size": "8000×8000",
+  "huge_decode_ms": 558.9624,
+  "huge_to_full_quality_ms": 655.3769000000001,
+  "huge_size": "10000×10000",
+  "switch_next_ms": 659.5334,
+  "switch_small_ms": 67.40400000000001,
+  "pan_fps_mean": 61.438555233974576,
+  "pan_fps_p1": 30.27202604458491,
+  "pan_frames": 120,
+  "pan_frame_ms_mean": 16.276424407958984,
+  "peak_working_set_mb": 963.74609375,
+  "texture_pool_bytes": 19922944,
+  "notes": [
+    "采集时间: unix 1798317185",
+    "帧率统计为窗口内连续平移 120 帧的帧间隔倒数"
+  ]
+}
