@@ -11,16 +11,16 @@
 | 项 | 值 |
 | --- | --- |
 | 可执行文件 | `E:\0Projects\picviewer\dist\SimplePicViewer.exe` |
-| 体积 | 12,556,800 字节（≈11.97 MiB） |
-| SHA-256 | `B36FF0148CC087828C4E278CEC89456F1C920A715C71A637806FA945BF44DD99` |
-| 公网下载 | https://aka.doubaocdn.com/s/EB8dYBCGpr |
-| 下载校验 | 回传 12,556,800 字节，SHA-256 与本地逐位一致 |
+| 体积 | 12,604,416 字节（≈12.02 MiB） |
+| SHA-256 | `2BCE5FBD397F907C47463ED16984B4072532968C3C45D99F17AA99D1292BA351` |
+| 公网下载 | https://aka.doubaocdn.com/s/O9cHXy1r5z |
+| 下载校验 | 回传 12,604,416 字节，SHA-256 与本地逐位一致 |
 
 `dist\` 目录（清理后只剩交付必需项）：
 
 ```
 dist\
-├─ SimplePicViewer.exe            12,556,800 B
+├─ SimplePicViewer.exe            12,604,416 B
 ├─ 使用说明.txt                       1,906 B
 └─ plugins\svg_decoder\
    ├─ svg_decoder.dll             3,317,760 B   SHA-256 7C2C2C14…CE7BC2
@@ -28,6 +28,8 @@ dist\
 ```
 
 单文件 exe，无 VC 运行库依赖（MSVC 静态 CRT），HEIC/RAW 解码库已静态链接进 exe，不需要用户另装系统扩展。
+
+内存占用（空窗口启动 5–6s）：WorkingSet 211 MB / Private 240 MB；五组实测与排查记录见 `docs\MEMORY.md`。
 
 ---
 
