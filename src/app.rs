@@ -2,15 +2,16 @@
 //!
 //! 最终界面规范见 docs/UI_LAYOUT.md：
 //! - 顶部 32px 自绘标题栏：图标 + 文件名（编辑时前面加模式名）+ 三个窗口按钮，不放功能；
-//! - 功能全部在「图片下方、水平居中、宽度自适应」的浮动工具条里（圆角 12 / 柔和阴影）；
-//! - 工具条正下方居中一行只读状态文字；
+//! - 功能全部在「窗口底部、水平居中、固定贴底」的浮动工具条里（圆角 12 / 柔和阴影）；
+//! - 状态行固定在工具条正上方，一行居中，只读；
 //! - 纯画布，无常驻缩略图；Tab 唤出模态缩略图浮层；
 //! - 深/浅两套主题，颜色只从 `Theme` 取。
 //!
 //! 依赖版本固定在 eframe/egui 0.29 + wgpu 22（见 Cargo.toml），因此这里的 API 以该版本为准。
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -20,7 +21,10 @@ use eframe::egui::{
 use eframe::egui_wgpu;
 
 use crate::bench::{Bench, Stage};
+use crate::bench2::{Bench2, Stage2};
 use crate::decode::{self, Decoded};
+use crate::edit::{self, Filter, Op, Work};
+use crate::encode::{self, SaveOpts};
 use crate::plugins::PluginHost;
 use crate::render::{self, Camera, RenderRes, TilePool, TilesCallback};
 use crate::settings::Settings;
@@ -36,7 +40,177 @@ pub struct Args {
     pub open: Option<PathBuf>,
     pub bench_out: Option<PathBuf>,
     pub bench_files: Vec<PathBuf>,
+    pub bench2_out: Option<PathBuf>,
+    pub bench2_files: Vec<PathBuf>,
     pub shot_dir: Option<PathBuf>,
+}
+
+/// 界面模式：看图 / 裁切。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    View,
+    Crop,
+}
+
+/// 裁切比例预设。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ratio {
+    Free,
+    R1x1,
+    R4x3,
+    R16x9,
+}
+
+impl Ratio {
+    fn label(&self) -> &'static str {
+        match self {
+            Ratio::Free => "自由",
+            Ratio::R1x1 => "1:1",
+            Ratio::R4x3 => "4:3",
+            Ratio::R16x9 => "16:9",
+        }
+    }
+    /// 目标宽高比（宽/高）；自由返回 None。
+    fn value(&self) -> Option<f32> {
+        match self {
+            Ratio::Free => None,
+            Ratio::R1x1 => Some(1.0),
+            Ratio::R4x3 => Some(4.0 / 3.0),
+            Ratio::R16x9 => Some(16.0 / 9.0),
+        }
+    }
+}
+
+/// 裁切框的 8 个手柄 + 整体移动。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handle {
+    Nw,
+    N,
+    Ne,
+    E,
+    Se,
+    S,
+    Sw,
+    W,
+    Move,
+}
+
+#[derive(Clone, Copy)]
+struct CropDrag {
+    handle: Option<Handle>,
+    /// 起手时的指针位置（图像坐标）
+    start_ptr: (f32, f32),
+    start_rect: (f32, f32, f32, f32),
+}
+
+struct CropState {
+    /// (x, y, w, h)，图像像素坐标
+    rect: (f32, f32, f32, f32),
+    ratio: Ratio,
+    drag: Option<CropDrag>,
+}
+
+/// 改尺寸对话框状态。
+struct ResizeDlg {
+    w: u32,
+    h: u32,
+    lock: bool,
+    percent: f32,
+    filter: Filter,
+}
+
+/// 另存为对话框状态。
+struct SaveDlg {
+    fmt: usize,
+    quality: u8,
+    keep_exif: bool,
+    keep_icc: bool,
+    dir: String,
+    name: String,
+}
+
+/// 缩略图缓存（虚拟化：只为可视行请求解码）。
+#[derive(Default)]
+struct Thumbs {
+    cache: HashMap<usize, egui::TextureHandle>,
+    pending: HashSet<usize>,
+    decoded_total: u32,
+    files_len: usize,
+    /// 打开浮层时把当前项滚到可见位置，只滚一次
+    need_scroll: bool,
+    tx: Option<Sender<usize>>,
+    rx: Option<Receiver<(usize, u32, u32, Vec<u8>)>>,
+}
+
+impl Thumbs {
+    fn reset(&mut self, files: &[PathBuf], ctx: Option<egui::Context>) {
+        self.cache.clear();
+        self.pending.clear();
+        self.decoded_total = 0;
+        self.need_scroll = true;
+        self.files_len = files.len();
+        self.tx = None;
+        self.rx = None;
+        if files.is_empty() {
+            return;
+        }
+        let (req_tx, req_rx) = channel::<usize>();
+        let (img_tx, img_rx) = channel::<(usize, u32, u32, Vec<u8>)>();
+        let list = files.to_vec();
+        std::thread::Builder::new()
+            .name("thumbs-on-demand".into())
+            .spawn(move || {
+                while let Ok(i) = req_rx.recv() {
+                    let Some(p) = list.get(i) else { continue };
+                    if let Some((w, h, bgra)) = decode::decode_thumb(p, 160) {
+                        if img_tx.send((i, w, h, bgra)).is_err() {
+                            return;
+                        }
+                        if let Some(c) = &ctx {
+                            c.request_repaint();
+                        }
+                    }
+                }
+            })
+            .ok();
+        self.tx = Some(req_tx);
+        self.rx = Some(img_rx);
+    }
+
+    fn request(&mut self, i: usize) {
+        if self.cache.contains_key(&i) || self.pending.contains(&i) {
+            return;
+        }
+        if let Some(tx) = &self.tx {
+            if tx.send(i).is_ok() {
+                self.pending.insert(i);
+            }
+        }
+    }
+
+    /// 收取解码结果；返回是否有新缩略图可用。
+    fn pump(&mut self, ctx: &egui::Context) -> bool {
+        let mut got = false;
+        if let Some(rx) = &self.rx {
+            while let Ok((i, w, h, bgra)) = rx.try_recv() {
+                self.pending.remove(&i);
+                self.decoded_total += 1;
+                let mut rgba = Vec::with_capacity(bgra.len());
+                for p in bgra.chunks_exact(4) {
+                    rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+                }
+                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                let tex = ctx.load_texture(format!("thumb{i}"), img, egui::TextureOptions::LINEAR);
+                self.cache.insert(i, tex);
+                got = true;
+            }
+        }
+        got
+    }
+
+    fn count(&self) -> usize {
+        self.cache.len()
+    }
 }
 
 enum LoadMsg {
@@ -55,6 +229,12 @@ enum Act {
     SaveAs,
     Slideshow,
     Settings,
+    // 裁切页内部动作
+    RotL,
+    RotR,
+    FlipH,
+    FlipV,
+    Reset,
 }
 
 struct ToolItem {
@@ -71,7 +251,10 @@ enum Icon {
     Fit,
     Ratio,
     Rotate,
+    RotateCcw,
     Flip,
+    FlipV,
+    Reset,
     Crop,
     Resize,
     SaveAs,
@@ -101,17 +284,38 @@ pub struct App {
     settings_cat: usize,
     wizard: Option<usize>,
     show_thumbs: bool,
+    /// 浮层是在当前这一帧刚被打开的（同一帧内的 Tab/Space 事件不能立刻又把它关掉）。
+    thumbs_fresh: bool,
     thumb_sel: usize,
-    thumbs: Vec<Option<egui::TextureHandle>>,
-    thumb_rx: Option<Receiver<(usize, u32, u32, Vec<u8>)>>,
+    thumbs: Thumbs,
+    /// 上一次画布单击的 (时间, 位置)，用于自建双击判定。
+    last_click: Option<(Instant, egui::Pos2)>,
+
+    // ---- 第二阶段：编辑状态 ----
+    /// 原始（显示方向）像素，编辑永远从它重放，保证撤销能回到原始状态。
+    base: Option<(u32, u32, Arc<Vec<u8>>)>,
+    /// 已施加的编辑操作（按顺序）。
+    ops: Vec<Op>,
+    /// 被撤销的操作，供重做。
+    redo: Vec<Op>,
+    /// 当前工作图像（base + ops 的结果）。
+    work: Option<Work>,
+    mode: Mode,
+    crop: CropState,
+    resize_dlg: Option<ResizeDlg>,
+    save_dlg: Option<SaveDlg>,
 
     error: Option<(String, Instant)>,
     canvas: Rect,
+    ui_ctx: Option<egui::Context>,
     first_frame_done: bool,
 
     bench: Option<Bench>,
     bench_files: Vec<PathBuf>,
     bench_step: u8,
+    bench2: Option<Bench2>,
+    bench2_files: Vec<PathBuf>,
+    bench2_step: u8,
     pan_frames: Vec<f32>,
     pan_last: Instant,
     switch_t0: Option<Instant>,
@@ -144,10 +348,17 @@ impl App {
         let pool: render::SharedPool = Arc::new(Mutex::new(pool_obj));
 
         let mut bench = None;
+        let mut bench2 = None;
         let mut open = args.open.clone();
         if let Some(out) = args.bench_out.clone() {
             bench = Some(Bench::new(out));
             if let Some(f) = args.bench_files.first() {
+                open = Some(f.clone());
+            }
+        }
+        if let Some(out) = args.bench2_out.clone() {
+            bench2 = Some(Bench2::new(out));
+            if let Some(f) = args.bench2_files.first() {
                 open = Some(f.clone());
             }
         }
@@ -179,15 +390,28 @@ impl App {
             settings_cat: 0,
             wizard,
             show_thumbs: false,
+            thumbs_fresh: false,
             thumb_sel: 0,
-            thumbs: Vec::new(),
-            thumb_rx: None,
+            last_click: None,
+            thumbs: Thumbs::default(),
+            base: None,
+            ops: Vec::new(),
+            redo: Vec::new(),
+            work: None,
+            mode: Mode::View,
+            crop: CropState { rect: (0.0, 0.0, 1.0, 1.0), ratio: Ratio::Free, drag: None },
+            resize_dlg: None,
+            save_dlg: None,
             error: None,
             canvas: Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)),
+            ui_ctx: None,
             first_frame_done: false,
             bench,
             bench_files: args.bench_files,
             bench_step: 0,
+            bench2,
+            bench2_files: args.bench2_files.clone(),
+            bench2_step: 0,
             pan_frames: Vec::new(),
             pan_last: Instant::now(),
             switch_t0: None,
@@ -237,7 +461,7 @@ impl App {
         std::thread::Builder::new()
             .name("wic-decode".into())
             .spawn(move || {
-                let msg = match decode::decode_wic(&p) {
+                let msg = match decode::decode_file(&p) {
                     Ok(d) => LoadMsg::Ok(Box::new((p, d))),
                     Err(e) => LoadMsg::Err(e),
                 };
@@ -249,8 +473,23 @@ impl App {
         self.files = scan_dir(&path);
         self.index = self.files.iter().position(|f| f == &path).unwrap_or(0);
         self.full_quality_at = None;
-        self.thumbs.clear();
-        self.thumbs = vec![None; self.files.len()];
+        self.reset_edit();
+        let files = self.files.clone();
+        let ctx = self.ui_ctx.clone();
+        self.thumbs.reset(&files, ctx);
+    }
+
+    /// 切图/重开时清空编辑状态（不保存任何中间结果，符合「永不覆盖原图」）。
+    fn reset_edit(&mut self) {
+        self.base = None;
+        self.ops.clear();
+        self.redo.clear();
+        self.work = None;
+        self.mode = Mode::View;
+        self.crop.drag = None;
+        self.crop.ratio = Ratio::Free;
+        self.resize_dlg = None;
+        self.save_dlg = None;
     }
 
     fn install_doc(&mut self, path: PathBuf, dec: Decoded, plugin: Option<String>) {
@@ -309,17 +548,1050 @@ impl App {
     }
 
     fn status_text(&self) -> String {
-        match &self.doc {
+        let edited = if self.ops.is_empty() { "" } else { " · 已编辑" };
+        match self.effective_dims() {
             None => "没有打开图片".into(),
-            Some(d) => format!(
-                "{}×{} · {} · {:.0}% · {}/{}",
-                d.width,
-                d.height,
-                human_size(d.file_bytes),
+            Some((w, h, bytes)) => format!(
+                "{}×{} · {} · {:.0}% · {}/{}{}",
+                w,
+                h,
+                human_size(bytes),
                 self.cam.zoom * 100.0,
                 self.index + 1,
-                self.files.len().max(1)
+                self.files.len().max(1),
+                edited
             ),
+        }
+    }
+
+    /// 状态行用的尺寸与体积：编辑后显示工作图像的尺寸、预估体积。
+    fn effective_dims(&self) -> Option<(u32, u32, u64)> {
+        if let Some(w) = &self.work {
+            if let Some(d) = &self.doc {
+                if self.ops.is_empty() {
+                    return Some((d.width, d.height, d.file_bytes));
+                }
+                return Some((w.w, w.h, d.file_bytes));
+            }
+        }
+        self.doc.as_ref().map(|d| (d.width, d.height, d.file_bytes))
+    }
+
+    // ---------------- 第二阶段：编辑（裁切 / 改尺寸 / 另存为 / 撤销） ----------------
+
+    /// 把当前 Doc 物化成「显示方向」的原始像素，作为编辑基线（只做一次）。
+    fn ensure_base(&mut self) -> bool {
+        if self.base.is_some() {
+            return true;
+        }
+        let Some(doc) = self.doc.clone() else { return false };
+        let (w, h) = Doc::display_dims(doc.src_w, doc.src_h, doc.orientation);
+        let pixels: Arc<Vec<u8>> = if doc.src_w == w && doc.src_h == h {
+            doc.pixels.clone()
+        } else {
+            let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+            let stride = (w as usize) * 4;
+            for dy in 0..h {
+                for dx in 0..w {
+                    let (sx, sy) = match doc.orientation {
+                        3 => (doc.src_w - 1 - dx, doc.src_h - 1 - dy),
+                        6 => (dy, doc.src_h - 1 - dx),
+                        8 => (doc.src_w - 1 - dy, dx),
+                        _ => (dx, dy),
+                    };
+                    let s = (sy as usize * doc.src_w as usize + sx as usize) * 4;
+                    let d = dy as usize * stride + dx as usize * 4;
+                    out[d..d + 4].copy_from_slice(&doc.pixels[s..s + 4]);
+                }
+            }
+            Arc::new(out)
+        };
+        self.base = Some((w, h, pixels.clone()));
+        self.work = Some(Work { w, h, pixels });
+        true
+    }
+
+    /// 用当前工作图像重建渲染用的 Doc（编辑是非破坏的，原文件只读）。
+    fn install_work_doc(&mut self) {
+        let (Some(work), Some(old)) = (self.work.clone(), self.doc.clone()) else { return };
+        let doc = Arc::new(Doc {
+            path: old.path.clone(),
+            src_w: work.w,
+            src_h: work.h,
+            orientation: 1,
+            width: work.w,
+            height: work.h,
+            pixels: work.pixels.clone(),
+            decode_ms: old.decode_ms,
+            file_bytes: old.file_bytes,
+            from_plugin: old.from_plugin.clone(),
+        });
+        self.pool().clear();
+        self.worker = Some(TileWorker::new(doc.clone()));
+        self.doc = Some(doc);
+        self.full_quality_at = None;
+        self.cam = Camera::fit(work.w, work.h, self.fit_area());
+    }
+
+    fn rebuild_work(&mut self) {
+        let Some((bw, bh, base)) = self.base.clone() else { return };
+        let ops = self.ops.clone();
+        let (work, err) = edit::replay(bw, bh, &base, &ops);
+        self.work = Some(work);
+        if let Some(e) = err {
+            self.error = Some((e, Instant::now()));
+        }
+        self.install_work_doc();
+    }
+
+    fn push_op(&mut self, op: Op) {
+        if !self.ensure_base() {
+            return;
+        }
+        self.ops.push(op);
+        self.redo.clear();
+        self.rebuild_work();
+    }
+
+    fn undo_edit(&mut self) {
+        if let Some(op) = self.ops.pop() {
+            self.redo.push(op);
+            if self.ops.is_empty() {
+                // 回到原始状态：直接用基线，避免多余重放
+                if let Some((w, h, px)) = self.base.clone() {
+                    self.work = Some(Work { w, h, pixels: px });
+                    self.install_work_doc();
+                    self.error = Some(("已回到原始状态（未保存任何修改）".into(), Instant::now()));
+                }
+            } else {
+                self.rebuild_work();
+                self.error = Some((format!("已撤销，剩 {} 步", self.ops.len()), Instant::now()));
+            }
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        if let Some(op) = self.redo.pop() {
+            self.ops.push(op);
+            self.rebuild_work();
+        }
+    }
+
+    /// 进入裁切：默认框为整图内缩 8%。
+    fn enter_crop(&mut self) {
+        if !self.ensure_base() {
+            return;
+        }
+        let (w, h) = match &self.work {
+            Some(k) => (k.w as f32, k.h as f32),
+            None => return,
+        };
+        let inset_x = (w * 0.08).round().max(1.0);
+        let inset_y = (h * 0.08).round().max(1.0);
+        self.crop.rect = (inset_x, inset_y, (w - inset_x * 2.0).max(8.0), (h - inset_y * 2.0).max(8.0));
+        self.crop.ratio = Ratio::Free;
+        self.crop.drag = None;
+        self.mode = Mode::Crop;
+        self.show_thumbs = false;
+    }
+
+    fn exit_crop(&mut self) {
+        self.mode = Mode::View;
+        self.crop.drag = None;
+    }
+
+    fn crop_size(&self) -> (u32, u32) {
+        let (_, _, w, h) = self.crop.rect;
+        (w.round().max(1.0) as u32, h.round().max(1.0) as u32)
+    }
+
+    fn img_to_screen(&self, x: f32, y: f32) -> Pos2 {
+        Pos2::new(
+            self.canvas.left() + self.cam.offset[0] + x * self.cam.zoom,
+            self.canvas.top() + self.cam.offset[1] + y * self.cam.zoom,
+        )
+    }
+
+    fn screen_to_img(&self, p: Pos2) -> (f32, f32) {
+        (
+            (p.x - self.canvas.left() - self.cam.offset[0]) / self.cam.zoom.max(1e-6),
+            (p.y - self.canvas.top() - self.cam.offset[1]) / self.cam.zoom.max(1e-6),
+        )
+    }
+
+    /// 裁切框的 8 个手柄（图像坐标）。
+    fn handle_points(&self) -> [(Handle, (f32, f32)); 8] {
+        let (x, y, w, h) = self.crop.rect;
+        [
+            (Handle::Nw, (x, y)),
+            (Handle::N, (x + w / 2.0, y)),
+            (Handle::Ne, (x + w, y)),
+            (Handle::E, (x + w, y + h / 2.0)),
+            (Handle::Se, (x + w, y + h)),
+            (Handle::S, (x + w / 2.0, y + h)),
+            (Handle::Sw, (x, y + h)),
+            (Handle::W, (x, y + h / 2.0)),
+        ]
+    }
+
+    /// 裁切交互：拖动移动、8 手柄缩放、框外拖出新框、方向键微调。
+    fn crop_interact(&mut self, ui: &mut egui::Ui) {
+        let Some(work) = self.work.clone() else { return };
+        let (iw, ih) = (work.w as f32, work.h as f32);
+        let zoom = self.cam.zoom;
+
+        let (ptr, pressed, released, down, shift, ctrl) = ui.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.primary_down(),
+                i.modifiers.shift,
+                i.modifiers.ctrl,
+            )
+        });
+
+        // 起手：先看是否点在手柄上，再看是否点在框内，否则从该点拉出新框
+        if pressed && !ctrl {
+            if let Some(p) = ptr {
+                let (ix, iy) = self.screen_to_img(p);
+                let tol = (10.0 / zoom).max(1.0);
+                let mut hit: Option<Handle> = None;
+                let mut best = f32::MAX;
+                for (h, (hx, hy)) in self.handle_points() {
+                    let d = ((hx - ix).powi(2) + (hy - iy).powi(2)).sqrt();
+                    if d < tol && d < best {
+                        best = d;
+                        hit = Some(h);
+                    }
+                }
+                let (x, y, w, h) = self.crop.rect;
+                let inside = ix >= x && ix <= x + w && iy >= y && iy <= y + h;
+                let handle = if hit.is_some() {
+                    hit
+                } else if inside {
+                    Some(Handle::Move)
+                } else {
+                    // 从框外起手：新框
+                    self.crop.rect = (ix.max(0.0).min(iw - 8.0), iy.max(0.0).min(ih - 8.0), 8.0, 8.0);
+                    None
+                };
+                self.crop.drag = Some(CropDrag {
+                    handle,
+                    start_ptr: (ix, iy),
+                    start_rect: self.crop.rect,
+                });
+            }
+        }
+
+        if down {
+            if let (Some(d), Some(p)) = (self.crop.drag, ptr) {
+                let (ix, iy) = self.screen_to_img(p);
+                let dx = ix - d.start_ptr.0;
+                let dy = iy - d.start_ptr.1;
+                let (sx, sy, sw, sh) = d.start_rect;
+                let ratio = self.crop.ratio.value();
+                let mut rect = match d.handle {
+                    None => {
+                        // 新框：起点固定，终点跟随指针
+                        let x0 = sx;
+                        let y0 = sy;
+                        let x1 = ix;
+                        let y1 = iy;
+                        let (mut w, mut h) = ((x1 - x0).abs(), (y1 - y0).abs());
+                        if let Some(r) = ratio {
+                            h = w / r;
+                        }
+                        w = w.max(8.0);
+                        h = h.max(8.0);
+                        (x0.min(x1), y0.min(y1), w, h)
+                    }
+                    Some(Handle::Move) => (sx + dx, sy + dy, sw, sh),
+                    Some(hd) => {
+                        let mut x = sx;
+                        let mut y = sy;
+                        let mut w = sw;
+                        let mut h = sh;
+                        let west = matches!(hd, Handle::W | Handle::Nw | Handle::Sw);
+                        let east = matches!(hd, Handle::E | Handle::Ne | Handle::Se);
+                        let north = matches!(hd, Handle::N | Handle::Nw | Handle::Ne);
+                        let south = matches!(hd, Handle::S | Handle::Se | Handle::Sw);
+                        if west {
+                            x = sx + dx;
+                            w = sw - dx;
+                        }
+                        if east {
+                            w = sw + dx;
+                        }
+                        if north {
+                            y = sy + dy;
+                            h = sh - dy;
+                        }
+                        if south {
+                            h = sh + dy;
+                        }
+                        if let Some(r) = ratio {
+                            if west || east {
+                                let nh = w / r;
+                                if north {
+                                    y = sy + sh - nh;
+                                }
+                                h = nh;
+                            } else {
+                                let nw = h * r;
+                                if west {
+                                    x = sx + sw - nw;
+                                }
+                                w = nw;
+                            }
+                        }
+                        (x, y, w.max(8.0), h.max(8.0))
+                    }
+                };
+                // 夹到图像范围内
+                let min_size = 8.0f32;
+                rect.2 = rect.2.min(iw).max(min_size);
+                rect.3 = rect.3.min(ih).max(min_size);
+                rect.0 = rect.0.max(0.0).min(iw - rect.2);
+                rect.1 = rect.1.max(0.0).min(ih - rect.3);
+                self.crop.rect = rect;
+            }
+        }
+        if released {
+            self.crop.drag = None;
+        }
+
+        // 键盘微调：方向键移动 1px（Shift 10px）
+        if !ctrl {
+            let step = if shift { 10.0 } else { 1.0 };
+            let mut d = (0.0f32, 0.0f32);
+            ui.input(|i| {
+                if i.key_pressed(egui::Key::ArrowLeft) {
+                    d.0 -= step;
+                }
+                if i.key_pressed(egui::Key::ArrowRight) {
+                    d.0 += step;
+                }
+                if i.key_pressed(egui::Key::ArrowUp) {
+                    d.1 -= step;
+                }
+                if i.key_pressed(egui::Key::ArrowDown) {
+                    d.1 += step;
+                }
+            });
+            if d.0 != 0.0 || d.1 != 0.0 {
+                self.crop.rect.0 = (self.crop.rect.0 + d.0).max(0.0).min(iw - self.crop.rect.2);
+                self.crop.rect.1 = (self.crop.rect.1 + d.1).max(0.0).min(ih - self.crop.rect.3);
+            }
+        }
+
+        // ---- 画：框外遮罩、1px 强调色描边、三分线、8 个方形手柄 ----
+        let theme = self.theme;
+        let p = ui.painter();
+        let (x, y, w, h) = self.crop.rect;
+        let r = Rect::from_min_max(self.img_to_screen(x, y), self.img_to_screen(x + w, y + h));
+        let scrim = Color32::from_black_alpha(150);
+        let canvas = self.canvas;
+        if r.top() > canvas.top() {
+            p.rect_filled(
+                Rect::from_min_max(canvas.min, Pos2::new(canvas.right(), r.top())),
+                Rounding::ZERO,
+                scrim,
+            );
+        }
+        if r.bottom() < canvas.bottom() {
+            p.rect_filled(
+                Rect::from_min_max(Pos2::new(canvas.left(), r.bottom()), canvas.max),
+                Rounding::ZERO,
+                scrim,
+            );
+        }
+        if r.left() > canvas.left() {
+            p.rect_filled(
+                Rect::from_min_max(Pos2::new(canvas.left(), r.top()), Pos2::new(r.left(), r.bottom())),
+                Rounding::ZERO,
+                scrim,
+            );
+        }
+        if r.right() < canvas.right() {
+            p.rect_filled(
+                Rect::from_min_max(Pos2::new(r.right(), r.top()), Pos2::new(canvas.right(), r.bottom())),
+                Rounding::ZERO,
+                scrim,
+            );
+        }
+        p.rect_stroke(r, Rounding::ZERO, Stroke::new(1.0, theme.accent));
+        // 三分法参考线
+        let thin = Stroke::new(1.0, Color32::from_white_alpha(70));
+        for k in 1..3 {
+            let fx = r.left() + r.width() * k as f32 / 3.0;
+            let fy = r.top() + r.height() * k as f32 / 3.0;
+            p.line_segment([Pos2::new(fx, r.top()), Pos2::new(fx, r.bottom())], thin);
+            p.line_segment([Pos2::new(r.left(), fy), Pos2::new(r.right(), fy)], thin);
+        }
+        // 8 个方形手柄
+        for (_, (hx, hy)) in self.handle_points() {
+            let c = self.img_to_screen(hx, hy);
+            let sq = Rect::from_center_size(c, Vec2::splat(8.0));
+            p.rect_filled(sq, Rounding::same(1.0), Color32::WHITE);
+            p.rect_stroke(sq, Rounding::same(1.0), Stroke::new(1.0, theme.accent));
+        }
+    }
+
+    /// 裁切模式的工具条：比例预设 | 旋转翻转 | 实时宽×高 | 取消 / 保存副本。
+    fn crop_toolbar(&mut self, ctx: &egui::Context) {
+        let theme = self.theme;
+        let mut act: Option<Act> = None;
+        let mut set_ratio: Option<Ratio> = None;
+        let mut cancel = false;
+        let mut save = false;
+        let (cw, ch) = self.crop_size();
+
+        let screen = ctx.screen_rect();
+        let bar_resp = egui::Area::new(egui::Id::new("crop_bar"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -12.0))
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(theme.bar)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 6.0),
+                        blur: 18.0,
+                        spread: 0.0,
+                        color: theme.shadow,
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            // 比例预设
+                            for r in [Ratio::Free, Ratio::R1x1, Ratio::R4x3, Ratio::R16x9] {
+                                let sel = self.crop.ratio == r;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(r.label()).size(11.5).color(if sel {
+                                        Color32::WHITE
+                                    } else {
+                                        theme.text
+                                    }),
+                                )
+                                .fill(if sel { theme.accent } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::new(1.0, if sel { theme.accent } else { theme.border }))
+                                .rounding(Rounding::same(6.0))
+                                .min_size(Vec2::new(40.0, 26.0));
+                                if ui.add(btn).clicked() {
+                                    set_ratio = Some(r);
+                                }
+                            }
+                            ui.add_space(4.0);
+                            let sep = |ui: &mut egui::Ui| {
+                                let (rr, _) = ui.allocate_exact_size(Vec2::new(1.0, 28.0), Sense::hover());
+                                ui.painter().rect_filled(rr, Rounding::ZERO, theme.border);
+                            };
+                            sep(ui);
+                            ui.add_space(4.0);
+                            // 旋转 / 翻转 / 重置
+                            for it in [
+                                ToolItem { act: Act::RotL, icon: Icon::RotateCcw, label: "左旋", hint: "逆时针 90°", enabled: true },
+                                ToolItem { act: Act::RotR, icon: Icon::Rotate, label: "右旋", hint: "顺时针 90°", enabled: true },
+                                ToolItem { act: Act::FlipH, icon: Icon::Flip, label: "水平翻转", hint: "水平翻转", enabled: true },
+                                ToolItem { act: Act::FlipV, icon: Icon::FlipV, label: "垂直翻转", hint: "垂直翻转", enabled: true },
+                                ToolItem { act: Act::Reset, icon: Icon::Reset, label: "重置", hint: "回到打开时的状态", enabled: !self.ops.is_empty() },
+                            ] {
+                                if tool_button(ui, &it, &theme, true).clicked() && it.enabled {
+                                    act = Some(it.act);
+                                }
+                            }
+                            ui.add_space(4.0);
+                            sep(ui);
+                            ui.add_space(6.0);
+                            // 实时裁剪宽×高
+                            ui.label(
+                                egui::RichText::new(format!("{cw} × {ch}"))
+                                    .size(12.0)
+                                    .color(theme.text)
+                                    .monospace(),
+                            );
+                            ui.add_space(6.0);
+                            sep(ui);
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("取消").size(11.5).color(theme.text),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(1.0, theme.border))
+                                    .rounding(Rounding::same(6.0))
+                                    .min_size(Vec2::new(52.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("保存副本").size(11.5).color(Color32::WHITE),
+                                    )
+                                    .fill(theme.accent)
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(6.0))
+                                    .min_size(Vec2::new(76.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                save = true;
+                            }
+                        });
+                    });
+            });
+
+        // 状态行（贴在裁切工具条正上方，位置同样只跟窗口走）
+        let crop_bar_rect = bar_resp.response.rect;
+        let crop_status_dy = crop_bar_rect.top() - 4.0 - screen.bottom();
+        egui::Area::new(egui::Id::new("status_line"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, crop_status_dy))
+            .order(egui::Order::Middle)
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "裁切 · {}×{} · 方向键微调（Shift ×10）· Esc 取消",
+                            cw, ch
+                        ))
+                        .size(11.0)
+                        .color(theme.text_dim),
+                    )
+                    .extend(),
+                );
+            });
+
+        if let Some(r) = set_ratio {
+            self.crop.ratio = r;
+            if let Some(ratio) = r.value() {
+                let (_, _, w, h) = self.crop.rect;
+                // 以框中心为锚，按目标比例重算高度
+                let cx = self.crop.rect.0 + w / 2.0;
+                let cy = self.crop.rect.1 + h / 2.0;
+                let (iw, ih) = match &self.work {
+                    Some(k) => (k.w as f32, k.h as f32),
+                    None => (w, h),
+                };
+                let mut nw = w;
+                let mut nh = w / ratio;
+                if nh > ih {
+                    nh = ih;
+                    nw = ih * ratio;
+                }
+                if nw > iw {
+                    nw = iw;
+                    nh = iw / ratio;
+                }
+                self.crop.rect = (
+                    (cx - nw / 2.0).clamp(0.0, (iw - nw).max(0.0)),
+                    (cy - nh / 2.0).clamp(0.0, (ih - nh).max(0.0)),
+                    nw,
+                    nh,
+                );
+            }
+        }
+        if let Some(a) = act {
+            match a {
+                Act::RotL => {
+                    self.rotate_crop(false);
+                }
+                Act::RotR => {
+                    self.rotate_crop(true);
+                }
+                Act::FlipH => {
+                    self.flip_crop(true);
+                }
+                Act::FlipV => {
+                    self.flip_crop(false);
+                }
+                Act::Reset => {
+                    self.ops.clear();
+                    self.redo.clear();
+                    self.base = None;
+                    self.work = None;
+                    self.mode = Mode::View;
+                    if let Some(doc) = self.doc.clone() {
+                        let p = doc.path.clone();
+                        self.open_path(p);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if cancel {
+            self.exit_crop();
+        }
+        if save {
+            self.commit_crop_and_save();
+        }
+    }
+
+    /// 旋转（裁切模式下）：图像与裁切框同步旋转。
+    fn rotate_crop(&mut self, cw: bool) {
+        let (x, y, w, h) = self.crop.rect;
+        let (iw, ih) = match &self.work {
+            Some(k) => (k.w as f32, k.h as f32),
+            None => return,
+        };
+        self.push_op(if cw { Op::RotateCw } else { Op::RotateCcw });
+        let (nx, ny, nw, nh) = if cw {
+            (ih - y - h, x, h, w)
+        } else {
+            (y, iw - x - w, h, w)
+        };
+        self.crop.rect = (nx.max(0.0), ny.max(0.0), nw, nh);
+    }
+
+    fn flip_crop(&mut self, horizontal: bool) {
+        let (x, y, w, h) = self.crop.rect;
+        let (iw, ih) = match &self.work {
+            Some(k) => (k.w as f32, k.h as f32),
+            None => return,
+        };
+        self.push_op(if horizontal { Op::FlipH } else { Op::FlipV });
+        if horizontal {
+            self.crop.rect.0 = (iw - x - w).max(0.0);
+        } else {
+            self.crop.rect.1 = (ih - y - h).max(0.0);
+        }
+    }
+
+    /// 「保存副本」：先把裁切写进 op 栈，再打开另存为对话框。
+    fn commit_crop_and_save(&mut self) {
+        let (x, y, w, h) = self.crop.rect;
+        self.push_op(Op::Crop {
+            x: x.round().max(0.0) as u32,
+            y: y.round().max(0.0) as u32,
+            w: w.round().max(1.0) as u32,
+            h: h.round().max(1.0) as u32,
+        });
+        self.mode = Mode::View;
+        self.open_saveas();
+    }
+
+    // ---- 改尺寸 ----
+
+    fn open_resize(&mut self) {
+        if !self.ensure_base() {
+            return;
+        }
+        let (w, h) = match &self.work {
+            Some(k) => (k.w, k.h),
+            None => return,
+        };
+        self.resize_dlg = Some(ResizeDlg { w, h, lock: true, percent: 100.0, filter: Filter::Lanczos3 });
+        self.mode = Mode::View;
+    }
+
+    fn resize_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.resize_dlg.take() else { return };
+        let theme = self.theme;
+        let (ow, oh) = match &self.work {
+            Some(k) => (k.w, k.h),
+            None => {
+                self.resize_dlg = None;
+                return;
+            }
+        };
+        let mut close = false;
+        let mut go_save = false;
+        let screen = ctx.screen_rect();
+
+        egui::Area::new(egui::Id::new("resize_scrim"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let r = ui.allocate_response(screen.size(), Sense::click());
+                if r.clicked() {
+                    close = true;
+                }
+                ui.painter().rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(150));
+            });
+
+        egui::Area::new(egui::Id::new("resize_card"))
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Tooltip)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(theme.bar)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(egui::Margin::symmetric(18.0, 14.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 8.0),
+                        blur: 22.0,
+                        spread: 0.0,
+                        color: theme.shadow,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(420.0);
+                        ui.label(egui::RichText::new("修改尺寸").size(14.0).strong().color(theme.text));
+                        ui.add_space(10.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("宽度").size(12.0).color(theme.text_dim));
+                            let changed_w = ui
+                                .add(egui::DragValue::new(&mut dlg.w).speed(1.0).range(1..=200_000))
+                                .changed();
+                            ui.label(egui::RichText::new("高度").size(12.0).color(theme.text_dim));
+                            let changed_h = ui
+                                .add(egui::DragValue::new(&mut dlg.h).speed(1.0).range(1..=200_000))
+                                .changed();
+                            ui.label(egui::RichText::new("像素").size(11.0).color(theme.text_dim));
+                            if changed_w && dlg.lock {
+                                dlg.h = ((dlg.w as f32) * oh as f32 / ow as f32).round().max(1.0) as u32;
+                            } else if changed_h && dlg.lock {
+                                dlg.w = ((dlg.h as f32) * ow as f32 / oh as f32).round().max(1.0) as u32;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut dlg.lock, "锁定宽高比").changed() && dlg.lock {
+                                dlg.h = ((dlg.w as f32) * oh as f32 / ow as f32).round().max(1.0) as u32;
+                            }
+                            ui.add_space(12.0);
+                            let mut pct = dlg.percent;
+                            if ui
+                                .add(egui::Slider::new(&mut pct, 5.0..=400.0).suffix(" %").text("按百分比"))
+                                .changed()
+                            {
+                                dlg.percent = pct;
+                                dlg.w = ((ow as f32) * pct / 100.0).round().max(1.0) as u32;
+                                dlg.h = ((oh as f32) * pct / 100.0).round().max(1.0) as u32;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("重采样").size(12.0).color(theme.text_dim));
+                            egui::ComboBox::from_id_salt("resize_filter")
+                                .selected_text(dlg.filter.label())
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    for f in [Filter::Lanczos3, Filter::CatmullRom, Filter::Nearest] {
+                                        ui.selectable_value(&mut dlg.filter, f, f.label());
+                                    }
+                                });
+                        });
+                        ui.add_space(8.0);
+                        let sep = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(420.0, 1.0));
+                        ui.painter().rect_filled(sep, Rounding::ZERO, theme.border);
+                        ui.add_space(8.0);
+
+                        let jpg = edit::estimate_bytes(dlg.w, dlg.h, "jpg", 90);
+                        let png = edit::estimate_bytes(dlg.w, dlg.h, "png", 100);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}×{} → {}×{}　预估输出：JPEG q90 约 {} / PNG 约 {}",
+                                ow, oh, dlg.w, dlg.h, human_size(jpg), human_size(png)
+                            ))
+                            .size(11.0)
+                            .color(theme.text_dim),
+                        );
+                        ui.add_space(10.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("另存为…").size(11.5).color(Color32::WHITE),
+                                    )
+                                    .fill(theme.accent)
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(6.0))
+                                    .min_size(Vec2::new(84.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                go_save = true;
+                            }
+                            ui.add_space(8.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("取消").size(11.5).color(theme.text))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::new(1.0, theme.border))
+                                        .rounding(Rounding::same(6.0))
+                                        .min_size(Vec2::new(64.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+            });
+
+        if go_save {
+            self.push_op(Op::Resize { w: dlg.w, h: dlg.h, filter: dlg.filter });
+            self.open_saveas();
+            return;
+        }
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.resize_dlg = None;
+        } else {
+            self.resize_dlg = Some(dlg);
+        }
+    }
+
+    // ---- 另存为 ----
+
+    fn open_saveas(&mut self) {
+        let Some(doc) = self.doc.clone() else { return };
+        let dir = doc
+            .path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| ".".into());
+        let stem = doc
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "image".into());
+        // 默认给 JPEG（体积小、兼容性最好），名字带 _copy 后缀，绝不与原名冲突
+        let fmt = 0usize;
+        let ext = encode::WRITE_EXTS[fmt];
+        let mut n = 1;
+        let mut name = format!("{stem}_copy.{ext}");
+        while std::path::Path::new(&dir).join(&name).exists() {
+            n += 1;
+            name = format!("{stem}_copy_{n}.{ext}");
+        }
+        self.save_dlg = Some(SaveDlg {
+            fmt,
+            quality: 90,
+            keep_exif: true,
+            keep_icc: true,
+            dir,
+            name,
+        });
+    }
+
+    fn saveas_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.save_dlg.take() else { return };
+        let theme = self.theme;
+        let mut close = false;
+        let mut do_save = false;
+        let screen = ctx.screen_rect();
+
+        egui::Area::new(egui::Id::new("save_scrim"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let r = ui.allocate_response(screen.size(), Sense::click());
+                if r.clicked() {
+                    close = true;
+                }
+                ui.painter().rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(150));
+            });
+
+        egui::Area::new(egui::Id::new("save_card"))
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Tooltip)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(theme.bar)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(egui::Margin::symmetric(18.0, 14.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 8.0),
+                        blur: 22.0,
+                        spread: 0.0,
+                        color: theme.shadow,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(460.0);
+                        ui.label(egui::RichText::new("另存为").size(14.0).strong().color(theme.text));
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("只写新文件，永不覆盖原图；动图只导出首帧。")
+                                .size(10.5)
+                                .color(theme.text_dim),
+                        );
+                        ui.add_space(10.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("格式").size(12.0).color(theme.text_dim));
+                            let sel = encode::WRITE_EXTS[dlg.fmt].to_uppercase();
+                            egui::ComboBox::from_id_salt("save_fmt")
+                                .selected_text(sel)
+                                .width(90.0)
+                                .show_ui(ui, |ui| {
+                                    for (i, e) in encode::WRITE_EXTS.iter().enumerate() {
+                                        if ui
+                                            .selectable_value(&mut dlg.fmt, i, e.to_uppercase())
+                                            .clicked()
+                                        {
+                                            // 换格式时同步改扩展名
+                                            let stem = std::path::Path::new(&dlg.name)
+                                                .file_stem()
+                                                .map(|s| s.to_string_lossy().into_owned())
+                                                .unwrap_or_else(|| "image".into());
+                                            dlg.name = format!("{stem}.{e}");
+                                        }
+                                    }
+                                });
+                            let is_jpeg = matches!(encode::WRITE_EXTS[dlg.fmt], "jpg" | "tif");
+                            ui.add_space(10.0);
+                            ui.add_enabled(
+                                is_jpeg,
+                                egui::Slider::new(&mut dlg.quality, 30..=100).text("质量"),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let is_jpeg = matches!(encode::WRITE_EXTS[dlg.fmt], "jpg");
+                            ui.add_enabled(is_jpeg, egui::Checkbox::new(&mut dlg.keep_exif, "保留 EXIF（Orientation 强制写 1）"));
+                            ui.add_space(10.0);
+                            ui.add_enabled(is_jpeg, egui::Checkbox::new(&mut dlg.keep_icc, "保留 ICC 色彩配置"));
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("目录").size(12.0).color(theme.text_dim));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut dlg.dir)
+                                    .desired_width(380.0)
+                                    .hint_text("保存到哪个文件夹"),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("文件名").size(12.0).color(theme.text_dim));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut dlg.name)
+                                    .desired_width(380.0)
+                                    .hint_text("文件名（含扩展名）"),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        let (ew, eh) = match &self.work {
+                            Some(k) => (k.w, k.h),
+                            None => (0, 0),
+                        };
+                        let ext = encode::WRITE_EXTS[dlg.fmt];
+                        let est = edit::estimate_bytes(ew, eh, ext, dlg.quality);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}×{} · 预估 {} · 实际体积以写盘结果为准",
+                                ew,
+                                eh,
+                                human_size(est)
+                            ))
+                            .size(10.5)
+                            .color(theme.text_dim),
+                        );
+                        ui.add_space(10.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("保存").size(11.5).color(Color32::WHITE),
+                                    )
+                                    .fill(theme.accent)
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(6.0))
+                                    .min_size(Vec2::new(76.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                do_save = true;
+                            }
+                            ui.add_space(8.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("取消").size(11.5).color(theme.text))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::new(1.0, theme.border))
+                                        .rounding(Rounding::same(6.0))
+                                        .min_size(Vec2::new(64.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+            });
+
+        if do_save {
+            self.save_dlg = Some(dlg);
+            self.do_save();
+            return;
+        }
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.save_dlg = None;
+        } else {
+            self.save_dlg = Some(dlg);
+        }
+    }
+
+    fn do_save(&mut self) {
+        let Some(dlg) = self.save_dlg.take() else { return };
+        let Some(work) = self.work.clone() else { return };
+        let Some(doc) = self.doc.clone() else { return };
+        let mut path = std::path::Path::new(&dlg.dir).join(&dlg.name);
+        // 文件名与扩展名不一致时以所选格式为准
+        let ext = encode::WRITE_EXTS[dlg.fmt];
+        let want_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if want_ext != ext && !(ext == "jpg" && want_ext == "jpeg") {
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "image".into());
+            path = path.with_file_name(format!("{stem}.{ext}"));
+        }
+        // 已存在就自动加序号，避免误覆盖别人的文件
+        if path.exists() {
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "image".into());
+            let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            let mut n = 2;
+            loop {
+                let cand = dir.join(format!("{stem}_{n}.{ext}"));
+                if !cand.exists() {
+                    path = cand;
+                    break;
+                }
+                n += 1;
+            }
+        }
+        let t0 = Instant::now();
+        let opts = SaveOpts {
+            quality: dlg.quality,
+            keep_exif: dlg.keep_exif,
+            keep_icc: dlg.keep_icc,
+            allow_overwrite: false,
+            src: Some(doc.path.as_path()),
+        };
+        match encode::write_image(&path, work.w, work.h, &work.pixels, &opts) {
+            Ok(()) => {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                self.error = Some((
+                    format!(
+                        "已保存副本（{}，{:.0} ms）：{}",
+                        human_size(bytes),
+                        ms,
+                        path.display()
+                    ),
+                    Instant::now(),
+                ));
+                crate::log_line(&format!("saved {} {}x{} in {ms:.1}ms", path.display(), work.w, work.h));
+            }
+            Err(e) => self.error = Some((format!("保存失败：{e}"), Instant::now())),
         }
     }
 
@@ -344,8 +1616,19 @@ impl App {
                                 .map(|s| s.to_string_lossy().into_owned())
                                 .unwrap_or_default()
                         })
-                        .unwrap_or_else(|| "图片查看器".into());
-                    ui.label(egui::RichText::new(name).size(12.5).color(theme.text));
+                        .unwrap_or_else(|| "简单图片查看器".into());
+                    // 编辑/裁切时文件名前面加模式名
+                    let shown = match self.mode {
+                        Mode::Crop => format!("裁切 · {name}"),
+                        Mode::View => {
+                            if self.ops.is_empty() {
+                                name
+                            } else {
+                                format!("编辑 · {name}")
+                            }
+                        }
+                    };
+                    ui.label(egui::RichText::new(shown).size(12.5).color(theme.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if win_btn(ui, WinGlyph::Close, &theme, true).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -400,17 +1683,54 @@ impl App {
                         self.zoom_at(anchor, (scroll * 0.0015).exp());
                     }
                 }
-                if resp.dragged_by(egui::PointerButton::Primary) {
+                // 裁切模式下画布不做平移（拖动留给裁切框），其余模式照常
+                if self.mode == Mode::View && resp.dragged_by(egui::PointerButton::Primary) {
                     let d = resp.drag_delta();
                     self.cam.offset[0] += d.x;
                     self.cam.offset[1] += d.y;
                 }
-                if resp.double_clicked() {
-                    if let Some(d) = &self.doc {
-                        self.cam = Camera::fit(d.width, d.height, self.fit_area());
+                // 单击 / 双击判定：不依赖 egui 的 double_clicked()（它按全局连击计数，
+                // 慢速连点、或先点按钮再点画布都会被判成双击），改为自建
+                // 「同一位置 ±6px 且间隔 <0.35s」判定，单击绝不触发缩放模式切换。
+                if resp.clicked() {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let now = Instant::now();
+                        let is_dbl = match self.last_click {
+                            Some((t0, p0)) => {
+                                t0.elapsed().as_secs_f32() < 0.35 && (pos - p0).length() <= 6.0
+                            }
+                            None => false,
+                        };
+                        self.last_click = if is_dbl { None } else { Some((now, pos)) };
+                        if is_dbl {
+                            if let Some(d) = &self.doc {
+                                self.cam = Camera::fit(d.width, d.height, self.fit_area());
+                            }
+                        }
                     }
                 }
-                if !ctx.wants_keyboard_input() && !self.show_thumbs {
+                // 撤销 / 重做（Ctrl+Z / Ctrl+Shift+Z）、Esc 退出裁切
+                if !self.typing() && !self.show_thumbs {
+                    let (z, ctrl, shift, esc) = ui.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Z),
+                            i.modifiers.ctrl,
+                            i.modifiers.shift,
+                            i.key_pressed(egui::Key::Escape),
+                        )
+                    });
+                    if z && ctrl {
+                        if shift {
+                            self.redo_edit();
+                        } else {
+                            self.undo_edit();
+                        }
+                    }
+                    if esc && self.mode == Mode::Crop {
+                        self.exit_crop();
+                    }
+                }
+                if !self.typing() && !self.show_thumbs && self.mode == Mode::View {
                     if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
                         self.next(1);
                     }
@@ -426,11 +1746,38 @@ impl App {
                         self.zoom_to(1.0);
                     }
                 }
-                if !ctx.wants_keyboard_input()
-                    && !self.show_thumbs
-                    && ui.input(|i| i.key_pressed(egui::Key::Tab))
-                {
-                    self.toggle_thumbs(ctx);
+                // Tab 唤出缩略图：egui 默认把 Tab 当焦点导航键，key_pressed(Tab) 在有焦点链
+                // 时会被 consume，部分输入法也会抢走；这里直接扫原始事件（不受 consume 影响），
+                // 并给出 Space 备用键。Ctrl+Tab 同样命中（部分笔记本 Fn 组合会改键）。
+                if !self.typing() && !self.show_thumbs {
+                    let (hit, space) = ui.input(|i| {
+                        let mut hit = false;
+                        let mut space = false;
+                        for ev in &i.events {
+                            if let egui::Event::Key {
+                                key,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } = ev
+                            {
+                                match key {
+                                    egui::Key::Tab => hit = true,
+                                    egui::Key::Space if !modifiers.any() => space = true,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        (hit, space)
+                    });
+                    if hit || space {
+                        // 把残留焦点交还，避免之后 Tab 继续在控件间跳转导致行为飘忽
+                        if let Some(id) = ctx.memory(|m| m.focused()) {
+                            ctx.memory_mut(|m| m.surrender_focus(id));
+                        }
+                        self.toggle_thumbs(ctx);
+                    }
                 }
 
                 ui.painter().rect_filled(rect, Rounding::ZERO, theme.canvas);
@@ -482,6 +1829,9 @@ impl App {
                     if self.worker.as_ref().map(|w| w.inflight_count() > 0).unwrap_or(false) {
                         ctx.request_repaint();
                     }
+                    if self.mode == Mode::Crop {
+                        self.crop_interact(ui);
+                    }
                 } else {
                     let msg = if self.load_rx.is_some() {
                         "正在打开…"
@@ -504,41 +1854,31 @@ impl App {
             });
     }
 
+    /// 是否正在文本输入（只有这些地方该让键盘快捷键退让）。
+    /// 之前用 `ctx.wants_keyboard_input()` 做门禁，只要任何控件拿到焦点就会把
+    /// Tab / 方向键全部吞掉，这正是「按 Tab 唤不出缩略图」的根因。
+    fn typing(&self) -> bool {
+        self.show_settings || self.resize_dlg.is_some() || self.save_dlg.is_some()
+    }
+
     fn toggle_thumbs(&mut self, ctx: &egui::Context) {
         self.show_thumbs = !self.show_thumbs;
+        self.thumbs_fresh = self.show_thumbs;
         if self.show_thumbs {
             self.thumb_sel = self.index;
             self.start_thumbs(ctx);
         }
     }
 
+    /// 打开缩略图浮层：只为可视行按需解码（虚拟化），不再一次全解。
     fn start_thumbs(&mut self, ctx: &egui::Context) {
-        if self.files.is_empty() || self.thumb_rx.is_some() {
+        if self.files.is_empty() {
             return;
         }
-        if self.thumbs.len() != self.files.len() {
-            self.thumbs = vec![None; self.files.len()];
+        if self.thumbs.files_len != self.files.len() || self.thumbs.tx.is_none() {
+            let files = self.files.clone();
+            self.thumbs.reset(&files, Some(ctx.clone()));
         }
-        let (tx, rx) = channel();
-        let files = self.files.clone();
-        let cur = self.index;
-        let ctx2 = ctx.clone();
-        std::thread::Builder::new()
-            .name("thumbs".into())
-            .spawn(move || {
-                let mut order: Vec<usize> = (0..files.len()).collect();
-                order.sort_by_key(|i| if *i == cur { 0 } else { 1 });
-                for i in order {
-                    if let Some((w, h, bgra)) = decode::decode_thumb(&files[i], 160) {
-                        if tx.send((i, w, h, bgra)).is_err() {
-                            return;
-                        }
-                        ctx2.request_repaint();
-                    }
-                }
-            })
-            .ok();
-        self.thumb_rx = Some(rx);
     }
 
     fn pump_tiles(&mut self, ctx: &egui::Context) {
@@ -603,17 +1943,26 @@ impl App {
         if self.show_settings {
             return;
         }
+        // 裁切模式：工具全部收进同一条居中工具条
+        if self.mode == Mode::Crop {
+            self.crop_toolbar(ctx);
+            return;
+        }
+        // 对话框打开时不显示浮动工具条，避免抢焦点
+        if self.resize_dlg.is_some() || self.save_dlg.is_some() {
+            return;
+        }
         let theme = self.theme;
         let has_doc = self.doc.is_some();
         let items: [ToolItem; 9] = [
             ToolItem { act: Act::Fit, icon: Icon::Fit, label: "适应窗口", hint: "适应窗口（0）", enabled: has_doc },
             ToolItem { act: Act::OneToOne, icon: Icon::Ratio, label: "1:1", hint: "1:1（1）", enabled: has_doc },
-            ToolItem { act: Act::Rotate, icon: Icon::Rotate, label: "旋转", hint: "旋转（下一阶段）", enabled: false },
-            ToolItem { act: Act::Flip, icon: Icon::Flip, label: "翻转", hint: "翻转（下一阶段）", enabled: false },
-            ToolItem { act: Act::Crop, icon: Icon::Crop, label: "裁切", hint: "裁切（下一阶段）", enabled: false },
-            ToolItem { act: Act::Resize, icon: Icon::Resize, label: "改尺寸", hint: "修改尺寸（下一阶段）", enabled: false },
-            ToolItem { act: Act::SaveAs, icon: Icon::SaveAs, label: "另存为", hint: "另存为（下一阶段）", enabled: false },
-            ToolItem { act: Act::Slideshow, icon: Icon::Play, label: "幻灯片", hint: "幻灯片（下一阶段）", enabled: false },
+            ToolItem { act: Act::Rotate, icon: Icon::Rotate, label: "旋转", hint: "顺时针旋转 90°（Ctrl+Z 可撤销）", enabled: has_doc },
+            ToolItem { act: Act::Flip, icon: Icon::Flip, label: "翻转", hint: "水平翻转（Ctrl+Z 可撤销）", enabled: has_doc },
+            ToolItem { act: Act::Crop, icon: Icon::Crop, label: "裁切", hint: "裁切（进入后退 Esc 取消）", enabled: has_doc },
+            ToolItem { act: Act::Resize, icon: Icon::Resize, label: "改尺寸", hint: "修改尺寸", enabled: has_doc },
+            ToolItem { act: Act::SaveAs, icon: Icon::SaveAs, label: "另存为", hint: "另存为（永不覆盖原图）", enabled: has_doc },
+            ToolItem { act: Act::Slideshow, icon: Icon::Play, label: "幻灯片", hint: "幻灯片", enabled: false },
             ToolItem { act: Act::Settings, icon: Icon::Gear, label: "设置", hint: "设置", enabled: true },
         ];
 
@@ -623,23 +1972,13 @@ impl App {
         let labels = avail >= full_w;
         let overflow = avail < icon_w;
 
-        // 工具条紧贴图片下沿；图片本身贴近窗口底部时，回落到底部安全位置，不压状态行。
+        // 固定贴底：位置只由窗口尺寸决定，与图片位置、缩放比例完全无关。
         let screen = ctx.screen_rect();
-        let img_bottom = match &self.doc {
-            Some(d) => {
-                self.canvas.top() + self.cam.offset[1] + d.height as f32 * self.cam.zoom
-            }
-            None => self.canvas.center().y,
-        };
-        let bar_h = BAR_H;
-        let lowest = screen.bottom() - STATUS_H - 10.0 - bar_h;
-        let bar_top = (img_bottom + 12.0)
-            .min(lowest)
-            .max(self.canvas.top() + 8.0);
+        let bottom_gap = 12.0;
 
         let mut pending: Option<Act> = None;
-        egui::Area::new(egui::Id::new("floating_bar"))
-            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, bar_top))
+        let bar_resp = egui::Area::new(egui::Id::new("floating_bar"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -bottom_gap))
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
                 egui::Frame::none()
@@ -677,11 +2016,11 @@ impl App {
                     });
             });
 
+        // 状态行固定在工具条正上方一行，同样只跟窗口走
+        let bar_rect = bar_resp.response.rect;
+        let status_dy = bar_rect.top() - 4.0 - screen.bottom();
         egui::Area::new(egui::Id::new("status_line"))
-            .anchor(
-                Align2::CENTER_TOP,
-                Vec2::new(0.0, bar_top + bar_h + 2.0),
-            )
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, status_dy))
             .order(egui::Order::Middle)
             .interactable(false)
             .show(ctx, |ui| {
@@ -703,6 +2042,20 @@ impl App {
                 }
                 Act::OneToOne => self.zoom_to(1.0),
                 Act::Settings => self.show_settings = true,
+                Act::Rotate => {
+                    self.push_op(Op::RotateCw);
+                }
+                Act::Flip => {
+                    self.push_op(Op::FlipH);
+                }
+                Act::Crop => self.enter_crop(),
+                Act::Resize => self.open_resize(),
+                Act::SaveAs => {
+                    // 没做任何编辑时也允许另存为（等于导出当前图为其它格式）
+                    if self.ensure_base() {
+                        self.open_saveas();
+                    }
+                }
                 _ => {}
             }
         }
@@ -934,9 +2287,7 @@ impl App {
         ui.add_space(4.0);
         if self.plugins.plugins.is_empty() {
             ui.label(
-                egui::RichText::new(
-                    "插件加载器与 SVG 示例插件安排在下一阶段；目录预留：plugins\\<id>\\plugin.toml",
-                )
+                egui::RichText::new("未发现插件。将插件放入 plugins\\<id>\\plugin.toml 后重启即可加载。")
                 .size(11.0)
                 .color(theme.text_dim),
             );
@@ -1146,12 +2497,13 @@ impl App {
                 };
                 match step {
                     0 => {
-                        head(ui, "这是一个自用的图片查看器");
-                        ui.add_space(8.0);
+                        head(ui, "欢迎使用简单图片查看器");
+                        ui.add_space(10.0);
                         for line in [
-                            "滚轮缩放、拖动平移、双击适应窗口",
-                            "← / → 切换图片，Tab 调出缩略图浮层",
-                            "编辑只保存副本，永不覆盖原图",
+                            "拖入图片，或按 Ctrl+O 打开",
+                            "滚轮缩放 · 拖动平移 · ← → 切换",
+                            "按 Tab 查看同目录图片",
+                            "编辑结果另存为副本，原图不改动",
                         ] {
                             ui.label(
                                 egui::RichText::new(format!("·  {line}"))
@@ -1251,45 +2603,38 @@ impl App {
         }
     }
 
-    // ---------------- 缩略图浮层 ----------------
+    // ---------------- 缩略图浮层（居中圆弧面板 + 自适应网格 + 虚拟化） ----------------
     fn thumbs_overlay(&mut self, ctx: &egui::Context) {
         if !self.show_thumbs {
             return;
         }
         let theme = self.theme;
-        if let Some(rx) = &self.thumb_rx {
-            let mut alive = true;
-            while let Ok((i, w, h, bgra)) = rx.try_recv() {
-                let mut rgba = Vec::with_capacity(bgra.len());
-                for p in bgra.chunks_exact(4) {
-                    rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
-                }
-                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                let tex = ctx.load_texture(format!("thumb{i}"), img, egui::TextureOptions::LINEAR);
-                if i < self.thumbs.len() {
-                    self.thumbs[i] = Some(tex);
-                }
-            }
-            if let Err(std::sync::mpsc::TryRecvError::Disconnected) = rx.try_recv() {
-                alive = false;
-            }
-            if !alive {
-                self.thumb_rx = None;
-            }
-            ctx.request_repaint();
+        let screen = ctx.screen_rect();
+        let n = self.files.len();
+        if n == 0 {
+            self.show_thumbs = false;
+            return;
         }
 
-        let screen = ctx.screen_rect();
-        let cols = (((screen.width() - 80.0) / 154.0).floor() as usize).max(1);
+        // 自适应网格：先按「接近正方」算每行几张，整体居中；只在一屏放不下时才滚动
         let cell_w = 144.0;
         let cell_h = 116.0;
-        let gap = 10.0;
-        let grid_w = (cols as f32 * (cell_w + gap) - gap).min(screen.width() - 60.0);
-        let rows = (self.files.len() + cols - 1) / cols.max(1);
-        let grid_h = (rows as f32 * (cell_h + gap) - gap).min(screen.height() - 120.0);
-        let grid_rect = Rect::from_center_size(screen.center(), Vec2::new(grid_w, grid_h.max(120.0)));
+        let gap = 12.0;
+        let pad = 16.0;
+        let row_h = cell_h + gap;
+        let max_cols = (((screen.width() - 220.0) / (cell_w + gap)).floor() as usize).max(1);
+        let want = (n as f64).sqrt().ceil() as usize;
+        let cols = want.clamp(1, max_cols);
+        let rows = (n + cols - 1) / cols;
+        let content_w = (cols as f32) * (cell_w + gap) - gap;
+        let content_h = (rows as f32) * row_h - gap;
+        let panel_w = content_w + pad * 2.0;
+        let panel_h = (content_h + pad * 2.0).min(screen.height() - 140.0);
+        let panel = Rect::from_center_size(screen.center(), Vec2::new(panel_w, panel_h));
+
         let mut open_idx: Option<usize> = None;
         let mut close = false;
+        let mut hover_sel: Option<usize> = None;
 
         // 半透明遮罩单独一层，点击遮罩关闭
         egui::Area::new(egui::Id::new("thumbs_scrim"))
@@ -1300,93 +2645,115 @@ impl App {
                 if r.clicked() {
                     close = true;
                 }
-                ui.painter().rect_filled(
-                    screen,
-                    Rounding::ZERO,
-                    Color32::from_black_alpha(178),
-                );
+                ui.painter()
+                    .rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(178));
             });
 
-        // 网格在遮罩之上（更高的 Order），固定居中，自带滚动
-        egui::Area::new(egui::Id::new("thumbs_grid"))
+        // 面板层：把 files / 纹理缓存临时取出，避免闭包里再借 self
+        let files = std::mem::take(&mut self.files);
+        let cache = std::mem::take(&mut self.thumbs.cache);
+        let cur = self.index;
+        let sel_now = self.thumb_sel;
+        let need_scroll = self.thumbs.need_scroll;
+        let mut reqs: Vec<usize> = Vec::new();
+
+        egui::Area::new(egui::Id::new("thumbs_panel"))
             .order(egui::Order::Tooltip)
-            .fixed_pos(grid_rect.min)
+            .fixed_pos(panel.min)
             .show(ctx, |ui| {
-                ui.set_max_size(grid_rect.size());
-                egui::Frame::none().show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(grid_rect.height())
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            egui::Grid::new("thumb_grid")
-                                .spacing([gap, gap])
-                                .show(ui, |ui| {
-                                    for (i, p) in self.files.iter().enumerate() {
-                                        if i % cols == 0 && i > 0 {
-                                            ui.end_row();
+                egui::Frame::none()
+                    .fill(theme.bg)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .rounding(Rounding::same(14.0))
+                    .inner_margin(egui::Margin::same(pad))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 10.0),
+                        blur: 26.0,
+                        spread: 0.0,
+                        color: theme.shadow,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(content_w);
+                        egui::ScrollArea::vertical()
+                            .id_salt("thumbs_vscroll")
+                            .max_height((panel_h - pad * 2.0).max(80.0))
+                            .auto_shrink([false, false])
+                            .show_viewport(ui, |ui, vp| {
+                                let total_h = content_h.max(10.0);
+                                let (_, _) = ui.allocate_space(Vec2::new(content_w, total_h));
+                                let origin = ui.min_rect().min;
+                                let first_row = ((vp.min.y / row_h).floor() as isize - 1).max(0) as usize;
+                                let last_row = (((vp.max.y / row_h).ceil() as usize) + 1).min(rows);
+                                for row in first_row..last_row {
+                                    for col in 0..cols {
+                                        let i = row * cols + col;
+                                        if i >= n {
+                                            break;
                                         }
-                                        let (cell, resp) = ui.allocate_exact_size(
+                                        let cell = Rect::from_min_size(
+                                            origin
+                                                + Vec2::new(
+                                                    col as f32 * (cell_w + gap),
+                                                    row as f32 * row_h,
+                                                ),
                                             Vec2::new(cell_w, cell_h),
+                                        );
+                                        let resp = ui.interact(
+                                            cell,
+                                            egui::Id::new(("thumb_cell", i)),
                                             Sense::click(),
                                         );
-                                        let is_cur = i == self.index;
-                                        let is_sel = i == self.thumb_sel;
-                                        let bg = if is_cur || is_sel {
-                                            theme.hover
-                                        } else {
-                                            theme.bar
-                                        };
-                                        ui.painter().rect_filled(
-                                            cell,
-                                            Rounding::same(8.0),
-                                            bg,
-                                        );
+                                        let is_cur = i == cur;
+                                        let is_sel = i == sel_now;
+                                        let bg = if is_cur { theme.hover } else { theme.bar };
+                                        ui.painter().rect_filled(cell, Rounding::same(8.0), bg);
                                         if is_cur || is_sel {
+                                            // 当前打开的图用实色粗框；Enter 光标所在用淡框，避免看成多选
+                                            let (w, col) = if is_cur {
+                                                (2.0, theme.accent)
+                                            } else {
+                                                (1.0, theme.accent.gamma_multiply(0.45))
+                                            };
                                             ui.painter().rect_stroke(
                                                 cell,
                                                 Rounding::same(8.0),
-                                                Stroke::new(
-                                                    if is_cur { 2.0 } else { 1.0 },
-                                                    theme.accent,
-                                                ),
+                                                Stroke::new(w, col),
                                             );
                                         }
                                         if resp.hovered() {
-                                            self.thumb_sel = i;
+                                            hover_sel = Some(i);
                                         }
                                         let img_rect = Rect::from_min_size(
                                             cell.min + Vec2::new(8.0, 8.0),
                                             Vec2::new(128.0, 84.0),
                                         );
-                                        match self.thumbs.get(i) {
-                                            Some(Some(tex)) => {
+                                        match cache.get(&i) {
+                                            Some(tex) => {
                                                 let sz = tex.size_vec2();
                                                 let scale = (img_rect.width() / sz.x)
                                                     .min(img_rect.height() / sz.y);
-                                                let draw = Rect::from_center_size(
-                                                    img_rect.center(),
-                                                    sz * scale,
-                                                );
+                                                let draw =
+                                                    Rect::from_center_size(img_rect.center(), sz * scale);
                                                 ui.painter().image(
                                                     tex.id(),
                                                     draw,
-                                                    Rect::from_min_max(
-                                                        Pos2::ZERO,
-                                                        Pos2::new(1.0, 1.0),
-                                                    ),
+                                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                                     Color32::WHITE,
                                                 );
                                             }
-                                            _ => {
+                                            None => {
+                                                // 未解码：先占位，同时登记请求（虚拟化：只请求可视行）
                                                 ui.painter().rect_filled(
                                                     img_rect,
                                                     Rounding::same(4.0),
                                                     theme.canvas,
                                                 );
+                                                reqs.push(i);
                                             }
                                         }
-                                        let name = p
-                                            .file_name()
+                                        let name = files
+                                            .get(i)
+                                            .and_then(|p| p.file_name())
                                             .map(|s| s.to_string_lossy().into_owned())
                                             .unwrap_or_default();
                                         let short: String = name.chars().take(16).collect();
@@ -1395,49 +2762,76 @@ impl App {
                                             Align2::CENTER_CENTER,
                                             short,
                                             FontId::proportional(10.0),
-                                            if is_cur {
-                                                theme.accent
-                                            } else {
-                                                theme.text_dim
-                                            },
+                                            if is_cur { theme.accent } else { theme.text_dim },
                                         );
                                         if resp.clicked() {
                                             open_idx = Some(i);
                                         }
                                     }
-                                });
-                        });
-                });
+                                }
+                                // 打开时把当前项滚到可见位置（只滚一次）
+                                if need_scroll {
+                                    let row = sel_now / cols;
+                                    let target = Rect::from_min_size(
+                                        origin + Vec2::new(0.0, row as f32 * row_h),
+                                        Vec2::new(content_w, cell_h),
+                                    );
+                                    ui.scroll_to_rect(target, Some(egui::Align::Center));
+                                }
+                            });
+                    });
             });
 
-        let (esc, tab, enter) = ctx.input(|i| {
+        self.files = files;
+        self.thumbs.cache = cache;
+        self.thumbs.need_scroll = false;
+        if let Some(i) = hover_sel {
+            self.thumb_sel = i;
+        }
+        for i in reqs {
+            self.thumbs.request(i);
+        }
+
+        // 键盘：从原始事件读 Tab（不吃 egui 的焦点导航），另加空格与 Ctrl+Tab 兜底
+        let (esc, tab, enter, space) = ctx.input(|i| {
+            let raw = |key: egui::Key| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key { key: k, pressed: true, .. } if *k == key
+                    )
+                })
+            };
             (
-                i.key_pressed(egui::Key::Escape),
-                i.key_pressed(egui::Key::Tab),
-                i.key_pressed(egui::Key::Enter),
+                raw(egui::Key::Escape),
+                raw(egui::Key::Tab) || (raw(egui::Key::Space) && i.modifiers.is_none()),
+                raw(egui::Key::Enter),
+                raw(egui::Key::Space) && i.modifiers.is_none(),
             )
         });
-        if esc || tab || close {
+        let _ = space;
+        // 打开浮层的那一帧，Tab/Space 事件仍留在输入队列里，不能当场又把它关掉
+        let fresh = std::mem::take(&mut self.thumbs_fresh);
+        if !fresh && (esc || tab || close) {
             self.show_thumbs = false;
+            return;
         }
-        if !self.files.is_empty() {
-            let mut sel = self.thumb_sel.min(self.files.len() - 1);
-            if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                sel = sel.saturating_sub(1);
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                sel = (sel + 1).min(self.files.len() - 1);
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-                sel = sel.saturating_sub(cols);
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-                sel = (sel + cols).min(self.files.len() - 1);
-            }
-            self.thumb_sel = sel;
-            if enter {
-                open_idx = Some(sel);
-            }
+        let mut sel = self.thumb_sel.min(self.files.len() - 1);
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+            sel = sel.saturating_sub(1);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+            sel = (sel + 1).min(self.files.len() - 1);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            sel = sel.saturating_sub(cols);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            sel = (sel + cols).min(self.files.len() - 1);
+        }
+        self.thumb_sel = sel;
+        if enter {
+            open_idx = Some(sel);
         }
         if let Some(i) = open_idx {
             self.show_thumbs = false;
@@ -1673,6 +3067,251 @@ impl App {
         self.bench = Some(bench);
     }
 
+    /// 第二阶段实测：开图 → 裁切 → 撤销 → Lanczos3 改尺寸（含 Nearest 对照）
+    /// → JPEG/PNG 另存 → 上千张目录缩略图首屏与翻页。所有数字都是本机真跑。
+    fn bench2_step(&mut self, ctx: &egui::Context) {
+        if self.bench2.is_none() {
+            return;
+        }
+        let Some(mut b) = self.bench2.take() else { return };
+        let out_dir = b
+            .out
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        match b.stage {
+            Stage2::Open => {
+                let want = self.bench2_files.first().cloned().unwrap_or_default();
+                let on = self.doc.as_ref().map(|d| d.path == want).unwrap_or(false);
+                if on && self.full_quality_at.is_some() {
+                    let to_full = (self.full_quality_at.unwrap()
+                        - self.load_t0.unwrap_or_else(Instant::now))
+                    .as_secs_f64()
+                        * 1000.0;
+                    b.m.open_to_full_ms = to_full;
+                    if let Some(d) = &self.doc {
+                        b.m.image = d
+                            .path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        b.m.image_size = format!("{}×{}", d.width, d.height);
+                    }
+                    // 裁切：从中央切出 60%×60%
+                    if self.ensure_base() {
+                        let (w, h) = match &self.work {
+                            Some(k) => (k.w, k.h),
+                            None => (0, 0),
+                        };
+                        let cw = ((w as f32) * 0.6).round().max(8.0) as u32;
+                        let ch = ((h as f32) * 0.6).round().max(8.0) as u32;
+                        let cx = (w - cw) / 2;
+                        let cy = (h - ch) / 2;
+                        let t = Instant::now();
+                        self.push_op(Op::Crop { x: cx, y: cy, w: cw, h: ch });
+                        b.m.crop_apply_ms = t.elapsed().as_secs_f64() * 1000.0;
+                        b.m.crop_result = format!("{cw}×{ch}");
+                    }
+                    b.stage = Stage2::CropUndo;
+                }
+                ctx.request_repaint();
+            }
+            Stage2::Crop | Stage2::CropUndo => {
+                let t = Instant::now();
+                self.undo_edit();
+                b.m.crop_undo_ms = t.elapsed().as_secs_f64() * 1000.0;
+                b.stage = Stage2::Resize;
+                ctx.request_repaint();
+            }
+            Stage2::Resize => {
+                let (bw, bh) = match &self.base {
+                    Some((w, h, _)) => (*w, *h),
+                    None => (0, 0),
+                };
+                if bw == 0 || bh == 0 {
+                    b.m.notes.push("无编辑基线，跳过改尺寸".into());
+                    b.stage = Stage2::SaveJpeg;
+                    ctx.request_repaint();
+                    self.bench2 = Some(b);
+                    return;
+                }
+                let scale = 4000.0 / bw.max(bh) as f32;
+                let tw = ((bw as f32 * scale).round() as u32).max(1);
+                let th = ((bh as f32 * scale).round() as u32).max(1);
+                let t = Instant::now();
+                self.push_op(Op::Resize {
+                    w: tw,
+                    h: th,
+                    filter: Filter::Lanczos3,
+                });
+                b.m.resize_lanczos_ms = t.elapsed().as_secs_f64() * 1000.0;
+                b.m.resize_result = format!("{tw}×{th}");
+                // Nearest 对照：只量纯核耗时，不影响当前编辑状态
+                if let Some((bw, bh, base)) = self.base.clone() {
+                    let t = Instant::now();
+                    let _ = edit::replay(
+                        bw,
+                        bh,
+                        &base,
+                        &[Op::Resize {
+                            w: tw,
+                            h: th,
+                            filter: Filter::Nearest,
+                        }],
+                    );
+                    b.m.resize_nearest_ms = t.elapsed().as_secs_f64() * 1000.0;
+                }
+                b.stage = Stage2::SaveJpeg;
+                ctx.request_repaint();
+            }
+            Stage2::SaveJpeg | Stage2::SavePng => {
+                let Some(work) = self.work.clone() else {
+                    b.m.notes.push("无工作图像，跳过另存".into());
+                    b.stage = Stage2::Done;
+                    ctx.request_repaint();
+                    self.bench2 = Some(b);
+                    return;
+                };
+                let src = self.doc.as_ref().map(|d| d.path.clone());
+                let jpeg = b.stage == Stage2::SaveJpeg;
+                let p = out_dir.join(if jpeg { "stage2_work.jpg" } else { "stage2_work.png" });
+                let _ = std::fs::remove_file(&p);
+                let opts = SaveOpts {
+                    quality: 90,
+                    keep_exif: true,
+                    keep_icc: true,
+                    allow_overwrite: true,
+                    src: src.as_deref(),
+                };
+                let t = Instant::now();
+                match encode::write_image(&p, work.w, work.h, &work.pixels, &opts) {
+                    Ok(()) => {
+                        let ms = t.elapsed().as_secs_f64() * 1000.0;
+                        let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                        if jpeg {
+                            b.m.save_jpeg_ms = ms;
+                            b.m.save_jpeg_bytes = bytes;
+                        } else {
+                            b.m.save_png_ms = ms;
+                            b.m.save_png_bytes = bytes;
+                        }
+                    }
+                    Err(e) => b
+                        .m
+                        .notes
+                        .push(format!("{} 另存失败: {e}", if jpeg { "JPEG" } else { "PNG" })),
+                }
+                b.stage = if jpeg { Stage2::SavePng } else { Stage2::ThumbsOpen };
+                ctx.request_repaint();
+            }
+            Stage2::ThumbsOpen => {
+                // 造一个上千张的小图目录（同一张 480×300 复制），测「列出 + 首屏」
+                let dir = out_dir.join("many");
+                let _ = std::fs::create_dir_all(&dir);
+                let t0 = Instant::now();
+                let seed = dir.join("seed.jpg");
+                if !seed.exists() {
+                    let (w, h) = (480u32, 300u32);
+                    let mut px = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let i = ((y * w + x) * 4) as usize;
+                            px[i] = (x * 255 / w) as u8;
+                            px[i + 1] = (y * 255 / h) as u8;
+                            px[i + 2] = 160;
+                            px[i + 3] = 255;
+                        }
+                    }
+                    let opts = SaveOpts {
+                        quality: 85,
+                        keep_exif: false,
+                        keep_icc: false,
+                        allow_overwrite: true,
+                        src: None,
+                    };
+                    let _ = encode::write_image(&seed, w, h, &px, &opts);
+                }
+                let want = 1200usize;
+                for n in 0..want {
+                    let p = dir.join(format!("img_{n:04}.jpg"));
+                    if !p.exists() {
+                        let _ = std::fs::copy(&seed, &p);
+                    }
+                }
+                let prep_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let mut list: Vec<PathBuf> = std::fs::read_dir(&dir)
+                    .map(|rd| {
+                        rd.filter_map(|e| e.ok().map(|e| e.path()))
+                            .filter(|p| {
+                                p.extension()
+                                    .map(|e| e.eq_ignore_ascii_case("jpg"))
+                                    .unwrap_or(false)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                list.sort();
+                b.m.thumbs_files = list.len() as u32;
+                b.m.notes
+                    .push(format!("缩略图测试目录准备耗时 {prep_ms:.0} ms（含造 {} 张）", list.len()));
+                if list.is_empty() {
+                    b.stage = Stage2::Done;
+                    ctx.request_repaint();
+                    self.bench2 = Some(b);
+                    return;
+                }
+                self.files = list;
+                self.index = 0;
+                self.open_path(self.files[0].clone());
+                self.show_thumbs = true;
+                self.thumbs_fresh = true;
+                self.thumb_sel = 0;
+                self.start_thumbs(ctx);
+                for i in 0..12.min(self.files.len()) {
+                    self.thumbs.request(i);
+                }
+                b.mark = Instant::now();
+                b.stage = Stage2::ThumbsFirst;
+                ctx.request_repaint();
+            }
+            Stage2::ThumbsFirst => {
+                let need = 12.min(self.files.len());
+                if self.thumbs.count() >= need || b.mark.elapsed().as_secs_f32() > 6.0 {
+                    b.m.thumbs_first_screen_ms = b.mark.elapsed().as_secs_f64() * 1000.0;
+                    b.m.thumbs_first_screen_count = self.thumbs.count() as u32;
+                    b.mark = Instant::now();
+                    for i in need..(need + 32).min(self.files.len()) {
+                        self.thumbs.request(i);
+                    }
+                    b.stage = Stage2::ThumbsScroll;
+                }
+                ctx.request_repaint();
+            }
+            Stage2::ThumbsScroll => {
+                let need = (12 + 32).min(self.files.len());
+                if self.thumbs.count() >= need || b.mark.elapsed().as_secs_f32() > 6.0 {
+                    b.m.thumbs_scroll_page_ms = b.mark.elapsed().as_secs_f64() * 1000.0;
+                    b.m.thumbs_decoded_total = self.thumbs.decoded_total;
+                    b.m.window_inner =
+                        format!("{:.0}×{:.0}", self.canvas.width(), self.canvas.height());
+                    b.m.notes.push(format!(
+                        "缩略图目录 {} 张，全程只解码 {} 张（虚拟化按需解码）",
+                        b.m.thumbs_files, b.m.thumbs_decoded_total
+                    ));
+                    b.stage = Stage2::Done;
+                }
+                ctx.request_repaint();
+            }
+            Stage2::Done => {
+                let _ = b.finish();
+                crate::log_line("bench2 done");
+                std::process::exit(0);
+            }
+        }
+        self.bench2 = Some(b);
+    }
+
     fn shot_step(&mut self, ctx: &egui::Context) {
         let Some(dir) = self.shot_dir.clone() else { return };
         let now = Instant::now();
@@ -1712,6 +3351,7 @@ impl App {
                             self.theme = Theme::of(ThemeMode::Dark);
                             self.theme.apply(ctx);
                             self.show_thumbs = true;
+                            self.thumbs_fresh = true;
                             self.start_thumbs(ctx);
                         }
                         _ => {
@@ -1732,7 +3372,7 @@ impl App {
                 let waited = now
                     .duration_since(self.shot_at.unwrap_or(now))
                     .as_millis();
-                let thumbs_ready = self.shot_step != 2 || self.thumbs.len() >= 4;
+                let thumbs_ready = self.shot_step != 2 || self.thumbs.count() >= 4;
                 if waited < need || !thumbs_ready {
                     ctx.request_repaint();
                     return;
@@ -1756,14 +3396,37 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_no += 1;
+        self.ui_ctx = Some(ctx.clone());
+        // 自检用：把一条 Tab 键事件塞进本帧原始事件队列，走和真实按键完全相同的处理分支
+        if self.doc.is_some()
+            && !self.show_thumbs
+            && crate::INJECT_TAB.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            ctx.input_mut(|i| {
+                i.events.push(egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+            });
+            crate::INJECT_TAB.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        if self.thumbs.pump(ctx) {
+            ctx.request_repaint();
+        }
         self.title_bar(ctx);
         self.canvas_ui(ctx);
         self.toolbar(ctx);
         self.thumbs_overlay(ctx);
+        self.resize_dialog(ctx);
+        self.saveas_dialog(ctx);
         self.settings_window(ctx);
         self.wizard_ui(ctx);
         self.toast(ctx);
         self.bench_step(ctx);
+        self.bench2_step(ctx);
         self.shot_step(ctx);
         self.first_frame_done = true;
     }
@@ -2050,6 +3713,43 @@ fn paint_icon(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
             let tip = Pos2::new(c.x + 4.6, c.y - 4.0);
             p.line_segment([tip, tip + Vec2::new(-3.2, 0.0)], s);
             p.line_segment([tip, tip + Vec2::new(0.0, 3.2)], s);
+        }
+        Icon::RotateCcw => {
+            p.circle_stroke(c, 4.6, s);
+            let tip = Pos2::new(c.x - 4.6, c.y - 4.0);
+            p.line_segment([tip, tip + Vec2::new(3.2, 0.0)], s);
+            p.line_segment([tip, tip + Vec2::new(0.0, 3.2)], s);
+        }
+        Icon::FlipV => {
+            p.line_segment(
+                [Pos2::new(c.x - 5.0, c.y), Pos2::new(c.x + 5.0, c.y)],
+                Stroke::new(1.0, color.gamma_multiply(0.7)),
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x - 5.0, c.y - 2.0),
+                    Pos2::new(c.x - 5.0, c.y - 6.0),
+                    Pos2::new(c.x - 1.0, c.y - 6.0),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            p.rect_stroke(
+                Rect::from_min_size(Pos2::new(c.x - 5.0, c.y + 1.0), Vec2::splat(5.0)),
+                Rounding::same(1.0),
+                s,
+            );
+        }
+        Icon::Reset => {
+            p.circle_stroke(c, 4.6, s);
+            p.line_segment(
+                [Pos2::new(c.x - 2.4, c.y - 1.2), Pos2::new(c.x, c.y)],
+                s,
+            );
+            p.line_segment(
+                [Pos2::new(c.x, c.y), Pos2::new(c.x, c.y - 3.0)],
+                s,
+            );
         }
         Icon::Flip => {
             p.line_segment(

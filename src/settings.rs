@@ -1,4 +1,4 @@
-//! 本地设置：`%APPDATA%\ImageLens\settings.json`（只放本机偏好，不放任何联网信息）。
+//! 本地设置：`%APPDATA%\SimplePicViewer\settings.json`（只放本机偏好，不放任何联网信息）。
 
 use std::path::PathBuf;
 
@@ -53,20 +53,36 @@ fn default_assoc_exts() -> Vec<String> {
 }
 
 pub fn dir() -> PathBuf {
-    let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
-    base.join("ImageLens")
+    let base =
+        std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+    base.join("SimplePicViewer")
 }
 
 pub fn path() -> PathBuf {
     dir().join("settings.json")
 }
 
+/// 旧版配置目录（改名前的 `%APPDATA%\ImageLens`），只用于一次性迁移。
+fn legacy_path() -> PathBuf {
+    let base =
+        std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+    base.join("ImageLens").join("settings.json")
+}
+
 impl Settings {
     pub fn load() -> Self {
-        match std::fs::read_to_string(path()) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-            Err(_) => Self::default(),
+        if let Ok(s) = std::fs::read_to_string(path()) {
+            return serde_json::from_str(&s).unwrap_or_default();
         }
+        // 新目录还没有配置：若旧目录存在就搬一次（保住用户已选的主题等偏好），
+        // 迁移后只写新目录，旧目录不再读取也不再写入。
+        if let Ok(s) = std::fs::read_to_string(legacy_path()) {
+            if let Ok(v) = serde_json::from_str::<Self>(&s) {
+                let _ = v.save();
+                return v;
+            }
+        }
+        Self::default()
     }
 
     pub fn save(&self) -> std::io::Result<()> {

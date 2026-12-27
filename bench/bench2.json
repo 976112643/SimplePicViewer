@@ -1,0 +1,29 @@
+{
+  "exe_bytes": 12556800,
+  "window_inner": "1400×868",
+  "image": "huge_10000x10000.jpg",
+  "image_size": "10000×10000",
+  "open_to_full_ms": 1024.1914000000002,
+  "crop_apply_ms": 55.0568,
+  "crop_result": "6000×6000",
+  "crop_undo_ms": 66.7711,
+  "resize_lanczos_ms": 1005.0034999999999,
+  "resize_result": "4000×4000",
+  "resize_nearest_ms": 147.6722,
+  "save_jpeg_ms": 168.98569999999998,
+  "save_jpeg_bytes": 4280865,
+  "save_png_ms": 953.9012,
+  "save_png_bytes": 4868700,
+  "edit_peak_ws_mb": 1388.0390625,
+  "thumbs_files": 1201,
+  "thumbs_first_screen_ms": 20.2468,
+  "thumbs_first_screen_count": 12,
+  "thumbs_scroll_page_ms": 54.7283,
+  "thumbs_decoded_total": 44,
+  "notes": [
+    "缩略图测试目录准备耗时 253 ms（含造 1201 张）",
+    "缩略图目录 1201 张，全程只解码 44 张（虚拟化按需解码）",
+    "采集时间: unix 1798352696",
+    "编辑耗时含像素重算（多线程 CPU（Lanczos 按行分块并行，上限 16 线程）），未含界面渲染"
+  ]
+}

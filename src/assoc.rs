@@ -11,9 +11,9 @@
 
 use std::path::Path;
 
-pub const PROGID: &str = "ImageLens.Image";
-pub const APP_KEY: &str = "ImageLens";
-pub const MENU_LABEL: &str = "用 ImageLens 打开";
+pub const PROGID: &str = "SimplePicViewer.Image";
+pub const APP_KEY: &str = "SimplePicViewer";
+pub const MENU_LABEL: &str = "用简单图片查看器打开";
 
 /// 设置页里按「格式组」展示，一组可能对应多个扩展名。
 pub struct FormatGroup {
@@ -80,6 +80,16 @@ unsafe extern "system" {
     ) -> i32;
     fn RegDeleteKeyValueW(hkey: Hkey, lpsubkey: *const u16, lpvaluename: *const u16) -> i32;
     fn RegDeleteTreeW(hkey: Hkey, lpsubkey: *const u16) -> i32;
+    fn RegEnumKeyExW(
+        hkey: Hkey,
+        dwindex: u32,
+        lpname: *mut u16,
+        lpcchname: *mut u32,
+        lpreserved: *const u32,
+        lpclass: *mut u16,
+        lpcchclass: *mut u32,
+        lpftlastwritetime: *mut core::ffi::c_void,
+    ) -> i32;
     fn RegCloseKey(hkey: Hkey) -> i32;
 }
 
@@ -216,6 +226,60 @@ pub fn get_sz(root: Hkey, sub: &str, name: Option<&str>) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+/// 列出某个键下的所有子键名。
+fn enum_subkeys(root: Hkey, sub: &str) -> Vec<String> {
+    let wsub = wide(sub);
+    let mut h: Hkey = 0;
+    let rc = unsafe { RegOpenKeyExW(root, wsub.as_ptr(), 0, KEY_READ, &mut h) };
+    if rc != 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut idx = 0u32;
+    loop {
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let rc = unsafe {
+            RegEnumKeyExW(
+                h,
+                idx,
+                buf.as_mut_ptr(),
+                &mut len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            break;
+        }
+        out.push(String::from_utf16_lossy(&buf[..len as usize]));
+        idx += 1;
+    }
+    unsafe { RegCloseKey(h) };
+    out
+}
+
+/// 扫全部扩展名，找出 UserChoice 仍指向 `progid` 的（返回值不带点）。
+/// 这是「删 ProgID 之前」的最后一道保险：只看调用方传进来的列表不够，
+/// 用户可能在我方注册前就已经把某个扩展名设成了本程序。
+pub fn scan_userchoice_for(progid: &str) -> Vec<String> {
+    const BASE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts";
+    let mut out: Vec<String> = Vec::new();
+    for k in enum_subkeys(HKEY_CURRENT_USER, BASE) {
+        let sub = format!("{BASE}\\{k}\\UserChoice");
+        if let Some(p) = get_sz(HKEY_CURRENT_USER, &sub, Some("ProgId")) {
+            if p.eq_ignore_ascii_case(progid) {
+                out.push(k.trim_start_matches('.').to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 // ---------------- 对外功能 ----------------
 
 /// 注册（或更新）本程序：ProgID、Capabilities 只包含 `exts` 里的扩展名、RegisteredApplications、右键菜单。
@@ -234,7 +298,12 @@ pub fn register(exe: &Path, exts: &[String]) -> Result<(), String> {
     let caps = format!("Software\\{APP_KEY}\\Capabilities");
     del_tree(HKEY_CURRENT_USER, &format!("{caps}\\FileAssociations"));
     set_sz(HKEY_CURRENT_USER, &caps, Some("ApplicationName"), APP_KEY)?;
-    set_sz(HKEY_CURRENT_USER, &caps, Some("ApplicationDescription"), "本机自用看图工具")?;
+    set_sz(
+        HKEY_CURRENT_USER,
+        &caps,
+        Some("ApplicationDescription"),
+        "轻量图片查看器，支持大图流畅缩放与常用编辑",
+    )?;
     set_sz(HKEY_CURRENT_USER, &caps, Some("ApplicationIcon"), &format!("\"{exe_s}\",0"))?;
     for ext in exts {
         set_sz(
@@ -294,27 +363,11 @@ pub fn unregister(
     }
     let r = register(exe, keep_exts);
 
-    let mut still_default: Vec<String> = Vec::new();
-    for ext in removed_exts {
-        if let Some(p) = user_choice_progid(ext) {
-            if p.eq_ignore_ascii_case(PROGID) {
-                still_default.push(ext.clone());
-            }
-        }
-    }
+    // 全表扫描：只要还有任何扩展名的 UserChoice 指向本 ProgID，就必须保留 ProgID 本体，
+    // 否则会留下「UserChoice 指向已删除 ProgID」的悬空默认（双击图片提示找不到应用）。
+    let still_default = scan_userchoice_for(PROGID);
 
-    let mut any_points_here = !still_default.is_empty();
-    if !any_points_here {
-        for ext in keep_exts {
-            if let Some(p) = user_choice_progid(ext) {
-                if p.eq_ignore_ascii_case(PROGID) {
-                    any_points_here = true;
-                    break;
-                }
-            }
-        }
-    }
-    if !any_points_here {
+    if still_default.is_empty() {
         del_tree(HKEY_CURRENT_USER, &format!("Software\\Classes\\{PROGID}"));
         del_tree(HKEY_CURRENT_USER, &format!("Software\\{APP_KEY}\\Capabilities"));
         del_value(HKEY_CURRENT_USER, "Software\\RegisteredApplications", APP_KEY);
@@ -344,7 +397,7 @@ pub fn user_choice_progid(ext: &str) -> Option<String> {
 /// ProgID → 友好名称（界面展示用）。
 pub fn friendly_name(progid: &str) -> String {
     let known = [
-        ("ImageLens.Image", "ImageLens（本程序）"),
+        ("SimplePicViewer.Image", "简单图片查看器（本程序）"),
         ("AppX43hnxtbyyps62jhe9sqpdzxn1790zetc", "照片"),
         ("PhotoViewer.FileAssoc.Tiff", "照片查看器"),
         ("MSPaint.PNG", "画图"),
@@ -396,7 +449,7 @@ pub fn current_default_label(exts: &[&str]) -> String {
     for ext in exts {
         if let Some(p) = user_choice_progid(ext) {
             if p.eq_ignore_ascii_case(PROGID) {
-                return "当前：ImageLens".into();
+                return "当前：简单图片查看器".into();
             }
             if p.trim().is_empty() {
                 continue;
@@ -446,7 +499,7 @@ pub fn sample_png() -> std::path::PathBuf {
         0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D,
         0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
-    let p = std::env::temp_dir().join("imagelens_sample.png");
+    let p = std::env::temp_dir().join("simplepicviewer_sample.png");
     let _ = std::fs::write(&p, PNG_1X1);
     p
 }

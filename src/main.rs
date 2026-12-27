@@ -1,15 +1,25 @@
-//! 本机自用看图工具（第一阶段原型）。
+//! 简单图片查看器（SimplePicViewer）。
 //!
 //! 纯 Rust：egui + wgpu 负责渲染，WIC 负责解码；
 //! 大图走 512 瓦片 + 按需 mip 级 + 纹理池 LRU，与 egui 共享同一个 Device/Queue。
+//!
+//! 命令行（自动化用，正常使用直接双击）：
+//! - `--bench <out.json> <huge> <big> <a> <b>` 第一阶段性能实测
+//! - `--bench2 <out.json> <big> <thumbdir>` 第二阶段编辑/缩略图实测
+//! - `--shot <dir> [img]` 出运行截图
+//! - `--plugins [探针]` 插件链路自检；`--decode <文件...>` 解码自检（含自带 HEIC/RAW）
+//! - `--assoc-reg <dir.json>` / `--assoc-unreg <dir.json>` 注册表写/清理（供脚本点验）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod assoc;
 mod bench;
+mod bench2;
 mod decode;
+mod edit;
 mod encode;
+mod native;
 mod plugins;
 mod render;
 mod settings;
@@ -17,13 +27,43 @@ mod theme;
 mod tiler;
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Instant;
+
+static LOG_T0: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// `--tab-once`：首帧往 egui 事件队列里塞一个 Tab 键事件（截图/自检用）。
+/// 本机自动化环境无法注入系统级键盘事件，这条通路用来验证 Tab 处理分支本身。
+pub static INJECT_TAB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 极简日志：写到 `%TEMP%\simplepicviewer.log`，不弹窗、不影响界面。
+pub fn log_line(s: &str) {
+    use std::io::Write as _;
+    let _ = LOG_T0;
+    let path = std::env::temp_dir().join("simplepicviewer.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{}", s);
+    }
+}
 
 fn main() -> eframe::Result<()> {
+    // panic 也写进日志，避免窗口版看不到任何痕迹
+    std::panic::set_hook(Box::new(|info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        log_line(&format!("PANIC {info}\n{bt}"));
+    }));
+
     let mut args = std::env::args().skip(1).peekable();
     let mut open: Option<PathBuf> = None;
     let mut bench_out: Option<PathBuf> = None;
     let mut bench_files: Vec<PathBuf> = Vec::new();
+    let mut bench2_out: Option<PathBuf> = None;
+    let mut bench2_files: Vec<PathBuf> = Vec::new();
     let mut shot_dir: Option<PathBuf> = None;
+    let mut assoc_mode: Option<(bool, PathBuf)> = None;
+    let mut unreg_removed: Option<Vec<String>> = None;
+    let mut plugins_mode: Option<Option<PathBuf>> = None;
+    let mut decode_files: Vec<PathBuf> = Vec::new();
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -36,7 +76,58 @@ fn main() -> eframe::Result<()> {
                     bench_files.push(PathBuf::from(args.next().unwrap()));
                 }
             }
+            "--bench2" => {
+                bench2_out = args.next().map(PathBuf::from);
+                while let Some(p) = args.peek() {
+                    if p.starts_with("--") {
+                        break;
+                    }
+                    bench2_files.push(PathBuf::from(args.next().unwrap()));
+                }
+            }
             "--shot" => shot_dir = args.next().map(PathBuf::from),
+            "--tab-once" => {
+                INJECT_TAB.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // 解码自检：--decode <文件...>
+            "--decode" => {
+                while let Some(p) = args.peek() {
+                    if p.starts_with("--") {
+                        break;
+                    }
+                    decode_files.push(PathBuf::from(args.next().unwrap()));
+                }
+            }
+            // 插件自检：--plugins [探针文件]
+            "--plugins" => {
+                let probe = match args.peek() {
+                    Some(p) if !p.starts_with("--") => args.next().map(PathBuf::from),
+                    _ => None,
+                };
+                plugins_mode = Some(probe);
+            }
+            // 注册表点验：register=true/false，参数是「扩展名清单 json 文件」
+            "--assoc-reg" => {
+                if let Some(p) = args.next() {
+                    assoc_mode = Some((true, PathBuf::from(p)));
+                }
+            }
+            "--assoc-unreg" => {
+                if let Some(p) = args.next() {
+                    assoc_mode = Some((false, PathBuf::from(p)));
+                    // 可选的第二个参数：要取消的扩展名清单
+                    if let Some(q) = args.peek() {
+                        if !q.starts_with("--") {
+                            unreg_removed = Some(
+                                std::fs::read_to_string(PathBuf::from(args.next().unwrap()))
+                                    .ok()
+                                    .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                                    .unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+            }
             other => {
                 if !other.starts_with("--") {
                     open = Some(PathBuf::from(other));
@@ -45,20 +136,144 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    let app_args = app::Args { open, bench_out, bench_files, shot_dir };
+    // 解码自检（含自带 HEIC/RAW 库），不打 GUI
+    if !decode_files.is_empty() {
+        println!(
+            "NATIVE heif={} raw={}",
+            native::heif_available(),
+            native::raw_available()
+        );
+        let mut bad = 0;
+        for f in &decode_files {
+            let t0 = Instant::now();
+            match decode::decode_file(f) {
+                Ok(d) => {
+                    // 取样校验：全零像素说明解出来是空图
+                    let n = d.pixels.len() / 4;
+                    let step = (n / 4096).max(1);
+                    let mut nz = 0usize;
+                    let mut sum = 0u64;
+                    let mut i = 0usize;
+                    while i < n {
+                        let p = i * 4;
+                        if d.pixels[p] | d.pixels[p + 1] | d.pixels[p + 2] != 0 {
+                            nz += 1;
+                        }
+                        sum += d.pixels[p] as u64 + d.pixels[p + 1] as u64 + d.pixels[p + 2] as u64;
+                        i += step;
+                    }
+                    println!(
+                        "DECODE OK file={} {}×{} orient={} px={} ms={:.1} samples={} nonzero={} sum={} total_ms={:.1}",
+                        f.display(),
+                        d.src_w,
+                        d.src_h,
+                        d.orientation,
+                        n,
+                        d.decode_ms,
+                        (n / step).max(1),
+                        nz,
+                        sum,
+                        t0.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
+                Err(e) => {
+                    bad += 1;
+                    println!("DECODE ERR file={} {}", f.display(), e);
+                }
+            }
+        }
+        println!("DECODE SUMMARY files={} err={}", decode_files.len(), bad);
+        return Ok(());
+    }
+
+    // 关联注册/清理走纯命令行，不开窗口（脚本点验用）
+    if let Some((reg, cfg)) = assoc_mode {        let exe = std::env::current_exe().unwrap_or_default();
+        let exts: Vec<String> = std::fs::read_to_string(&cfg)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default();
+        let out = if reg {
+            match assoc::register(&exe, &exts) {
+                Ok(()) => format!("REGISTER OK exe={} exts={}", exe.display(), exts.join(",")),
+                Err(e) => format!("REGISTER ERR {e}"),
+            }
+        } else {
+            // 取消勾选：keep = 仍勾选的扩展名，removed = 取消勾选的扩展名。
+            // 第二个参数可选；不给就认为全部取消（keep 为空）。
+            let removed = unreg_removed.unwrap_or_else(|| exts.clone());
+            let (res, still) = assoc::unregister(&exe, &exts, &removed);
+            match res {
+                Ok(()) => format!(
+                    "UNREGISTER OK keep={} removed={} still={}",
+                    exts.join(","),
+                    removed.join(","),
+                    still.join(",")
+                ),
+                Err(e) => format!("UNREGISTER ERR {e}"),
+            }
+        };
+        println!("{out}");
+        log_line(&out);
+        return Ok(());
+    }
+
+    // 插件链路自检：扫描 → api_version 校验 → 加载 → 调用（可选探针文件），不打 GUI
+    if let Some(probe) = plugins_mode {
+        let host = plugins::PluginHost::load_all(|_id, d| d);
+        let dir = plugins::PluginHost::plugins_dir();
+        println!("PLUGINS_DIR {}", dir.display());
+        for p in &host.plugins {
+            println!(
+                "OK id={} name={} version={} kind={} api={} ext={} enabled={}",
+                p.manifest.id,
+                p.manifest.name,
+                p.manifest.version,
+                p.manifest.kind,
+                p.manifest.api_version,
+                p.manifest.extensions.join(","),
+                p.enabled
+            );
+        }
+        for (id, why) in &host.skipped {
+            println!("SKIPPED id={id} reason={why}");
+        }
+        if let Some(f) = probe {
+            let ext = f
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            match host.decoder_for_ext(&ext) {
+                Some(p) => match p.decode(&f) {
+                    Ok((w, h, px)) => println!(
+                        "DECODE OK plugin={} {}×{} bytes={}",
+                        p.manifest.id,
+                        w,
+                        h,
+                        px.len()
+                    ),
+                    Err(e) => println!("DECODE ERR plugin={} {e}", p.manifest.id),
+                },
+                None => println!("DECODE SKIP 没有处理 .{ext} 的插件（应回退内置解码）"),
+            }
+        }
+        return Ok(());
+    }
+
+    let app_args = app::Args { open, bench_out, bench_files, bench2_out, bench2_files, shot_dir };
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([560.0, 420.0])
             .with_decorations(false)
-            .with_title("\u{56fe}\u{7247}\u{770b}\u{5668}"),
+            .with_title("简单图片查看器"),
         vsync: true,
         ..Default::default()
     };
 
     eframe::run_native(
-        "picviewer",
+        "简单图片查看器",
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, app_args)))),
     )

@@ -1,0 +1,9 @@
+id = "svg_decoder"
+name = "SVG Decoder"
+version = "0.1.0"
+kind = "decoder"
+api_version = 1
+entry = "svg_decoder.dll"
+extensions = ["svg"]
+enabled_by_default = true
+description = "基于 resvg 的 SVG 解码插件，输出 BGRA8"

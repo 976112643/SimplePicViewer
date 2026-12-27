@@ -56,7 +56,7 @@ pub fn decode_wic(path: &Path) -> Result<Decoded, String> {
             WICDecodeMetadataCacheOnDemand,
         )
     }
-    .map_err(|e| format!("打不开文件（WIC 无对应解码器或文件损坏）: {e}"))?;
+    .map_err(|e| format!("打不开文件: {e}"))?;
 
     let frame = unsafe { decoder.GetFrame(0) }.map_err(|e| format!("取帧失败: {e}"))?;
     let conv = unsafe { fac.CreateFormatConverter() }.map_err(|e| format!("转换器创建失败: {e}"))?;
@@ -92,9 +92,46 @@ pub fn decode_wic(path: &Path) -> Result<Decoded, String> {
     Ok(Decoded { src_w: w, src_h: h, orientation, pixels: buf, decode_ms: t0.elapsed().as_secs_f64() * 1000.0 })
 }
 
+/// 统一解码入口：HEIC / RAW 先走自带的静态库，其余（含回退）走 WIC。
+pub fn decode_file(path: &Path) -> Result<Decoded, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if let Some(r) = crate::native::decode_native(path) {
+        match r {
+            Ok((w, h, pixels, ms)) => {
+                return Ok(Decoded {
+                    src_w: w,
+                    src_h: h,
+                    orientation: if crate::native::is_raw_ext(&ext) {
+                        exif_orientation(path).unwrap_or(1)
+                    } else {
+                        1
+                    },
+                    pixels,
+                    decode_ms: ms,
+                });
+            }
+            Err(_e) if crate::native::is_heif_ext(&ext) => {
+                // 自带库失败仍给系统扩展一次机会（装了 HEIF 扩展的机器能兜住）
+            }
+            Err(e) => {
+                // RAW：系统 RAW 编解码器也可能能用，失败再报自带库的错
+                return decode_wic(path).map_err(|_| e);
+            }
+        }
+    }
+    decode_wic(path)
+}
+
 /// 缩略图解码：走 WIC 的 BitmapScaler，只解码到 max_side 边长以内。
-/// 返回 (宽, 高, BGRA8)。
+/// 返回 (宽, 高, BGRA8)。HEIC/RAW 先整体解码再盒式缩，保证缩略图浮层里也能看到预览。
 pub fn decode_thumb(path: &Path, max_side: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if let Some(Ok((w, h, px, _))) = crate::native::decode_native(path) {
+        return Some(scale_box(w, h, &px, max_side));
+    }
     com_init();
     let fac = factory().ok()?;
     let wpath = wide(path);
@@ -143,6 +180,47 @@ pub fn decode_thumb(path: &Path, max_side: u32) -> Option<(u32, u32, Vec<u8>)> {
     let mut buf = vec![0u8; (stride as usize) * (ch as usize)];
     unsafe { conv.CopyPixels(std::ptr::null(), stride, &mut buf) }.ok()?;
     Some((cw, ch, buf))
+}
+
+/// 盒式缩小（只用于缩略图，质量够看且够快）。
+fn scale_box(w: u32, h: u32, bgra: &[u8], max_side: u32) -> (u32, u32, Vec<u8>) {
+    let scale = (max_side as f32 / w as f32)
+        .min(max_side as f32 / h as f32)
+        .min(1.0);
+    if scale >= 1.0 {
+        return (w, h, bgra.to_vec());
+    }
+    let tw = ((w as f32 * scale).round() as u32).max(1);
+    let th = ((h as f32 * scale).round() as u32).max(1);
+    let mut out = vec![0u8; (tw as usize) * (th as usize) * 4];
+    let step_x = w as f32 / tw as f32;
+    let step_y = h as f32 / th as f32;
+    for y in 0..th {
+        let y0 = (y as f32 * step_y) as u32;
+        let y1 = (((y as f32 + 1.0) * step_y) as u32).max(y0 + 1).min(h);
+        for x in 0..tw {
+            let x0 = (x as f32 * step_x) as u32;
+            let x1 = (((x as f32 + 1.0) * step_x) as u32).max(x0 + 1).min(w);
+            let (mut b, mut g, mut r, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let s = ((sy * w + sx) * 4) as usize;
+                    b += bgra[s] as u32;
+                    g += bgra[s + 1] as u32;
+                    r += bgra[s + 2] as u32;
+                    a += bgra[s + 3] as u32;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            let d = ((y * tw + x) * 4) as usize;
+            out[d] = (b / n) as u8;
+            out[d + 1] = (g / n) as u8;
+            out[d + 2] = (r / n) as u8;
+            out[d + 3] = (a / n) as u8;
+        }
+    }
+    (tw, th, out)
 }
 
 /// 迷你 EXIF：返回 Orientation（1..8）。失败返回 None。
@@ -232,11 +310,25 @@ pub const FORMATS: &[FormatCap] = &[
     FormatCap { ext: "webp", name: "WebP", read: true, write: false, note: "写入依赖系统编解码器，缺失时自动隐藏" },
     FormatCap { ext: "ico", name: "ICO", read: true, write: true, note: "" },
     FormatCap { ext: "dds", name: "DDS", read: true, write: false, note: "" },
-    FormatCap { ext: "heic", name: "HEIC", read: true, write: false, note: "系统装了 HEIF 扩展即读；否则走 heic 解码插件" },
+    FormatCap { ext: "heic", name: "HEIC", read: true, write: false, note: "自带 libheif 解码，不依赖系统扩展" },
     FormatCap { ext: "heif", name: "HEIF", read: true, write: false, note: "同上" },
     FormatCap { ext: "avif", name: "AVIF", read: true, write: false, note: "系统装了 AV1 扩展即读" },
     FormatCap { ext: "jxl", name: "JPEG XL", read: false, write: false, note: "需插件" },
-    FormatCap { ext: "raw", name: "RAW（各厂）", read: true, write: false, note: "系统 RAW 编解码器或 raw 插件" },
+    FormatCap { ext: "raw", name: "RAW（各厂）", read: true, write: false, note: "自带 LibRaw 解码（cr2/cr3/nef/arw/dng/raf/orf/rw2…）" },
+    FormatCap { ext: "cr2", name: "Canon RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "cr3", name: "Canon RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "crw", name: "Canon RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "nef", name: "Nikon RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "nrw", name: "Nikon RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "arw", name: "Sony RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "srf", name: "Sony RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "sr2", name: "Sony RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "dng", name: "DNG", read: true, write: false, note: "自带 LibRaw（未启用 ZLIB，部分无损 DNG 不支持）" },
+    FormatCap { ext: "raf", name: "Fuji RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "orf", name: "Olympus RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "rw2", name: "Panasonic RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "pef", name: "Pentax RAW", read: true, write: false, note: "自带 LibRaw" },
+    FormatCap { ext: "srw", name: "Samsung RAW", read: true, write: false, note: "自带 LibRaw" },
     FormatCap { ext: "svg", name: "SVG", read: true, write: false, note: "由自带 svg 解码插件提供" },
 ];
 
@@ -247,4 +339,5 @@ pub fn caps_for(ext: &str) -> Option<&'static FormatCap> {
 /// 挂到「打开方式 / 默认应用」里的图片扩展名列表。
 pub const ASSOC_EXTS: &[&str] = &[
     "jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "webp", "ico", "heic", "heif", "avif", "dds",
+    "cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2",
 ];

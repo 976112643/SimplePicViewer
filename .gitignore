@@ -7,3 +7,11 @@
 /shots5
 /_smoke*.png
 /dist/*.exe
+
+# 本地第三方静态库与源码树（LibRaw / libheif / libde265），不入库
+/vendor
+# 临时与测试产物
+/_migbak
+/_scratch_thumbs.rs
+/bench/many
+/bench/stage2_work.*
