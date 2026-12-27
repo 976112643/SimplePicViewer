@@ -1,12 +1,15 @@
 //! 主题：所有颜色只从这里取，界面代码不允许出现裸色值。
-//! 强调色在两套主题里都保持青蓝 #4C9EFF。
+//! 强调色在两套主题里都保持青蓝 #4C9EFF；用作「主按钮底色 / 文字」时分别用
+//! `accent_fill`、`accent_text`，保证其上的文字或它自身的文字对比度 ≥ 4.5:1。
 
 use eframe::egui::{self, Color32, Rounding, Stroke, Visuals};
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x4C, 0x9E, 0xFF);
 
+/// 设置里保存的主题选项："system" 跟随 Windows 应用主题 / "dark" / "light"。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
+    System,
     Dark,
     Light,
 }
@@ -14,20 +17,41 @@ pub enum ThemeMode {
 impl ThemeMode {
     pub fn parse(s: &str) -> Self {
         match s {
+            "system" => Self::System,
             "light" => Self::Light,
             _ => Self::Dark,
         }
     }
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::System => "system",
             Self::Dark => "dark",
             Self::Light => "light",
+        }
+    }
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::System => "跟随系统",
+            Self::Dark => "深色",
+            Self::Light => "浅色",
+        }
+    }
+    /// 解析成实际生效的明暗：跟随系统读 Windows 应用主题，读不到按深色。
+    pub fn resolve(&self) -> ThemeMode {
+        match self {
+            Self::Light => Self::Light,
+            Self::Dark => Self::Dark,
+            Self::System => match crate::system::apps_use_light_theme() {
+                Some(true) => Self::Light,
+                _ => Self::Dark,
+            },
         }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
+    /// 实际生效的明暗（永远是 Dark 或 Light）。
     pub mode: ThemeMode,
     /// 窗口背景
     pub bg: Color32,
@@ -41,14 +65,44 @@ pub struct Theme {
     pub text: Color32,
     /// 次要文字（状态行、小标签）
     pub text_dim: Color32,
-    /// 强调色
+    /// 强调色（装饰：选框、进度、焦点描边）
     pub accent: Color32,
+    /// 主按钮底色（其上的文字用 `on_accent`）
+    pub accent_fill: Color32,
+    /// 主按钮上的文字
+    pub on_accent: Color32,
+    /// 当文字 / 图标用的强调色
+    pub accent_text: Color32,
     /// 悬停底色
     pub hover: Color32,
-    /// 关闭按钮悬停
+    /// 控件轨道 / 未选中方框底色（滑块轨道、复选框底）
+    pub control: Color32,
+    /// 关闭按钮悬停底色
     pub danger: Color32,
+    /// 危险文字（浅色 / 深色各取与底色对比 ≥ 4.5:1 的一档）
+    pub danger_text: Color32,
     /// 阴影
     pub shadow: Color32,
+    /// 弹窗 / 引导页的遮罩
+    pub scrim: Color32,
+    /// 缩略图浮层遮罩（更重）
+    pub scrim_strong: Color32,
+    /// 裁切模式的遮罩（比弹窗遮罩重：浮在遮罩上的状态行要看得清）
+    pub crop_scrim: Color32,
+    /// 浮在遮罩上的文字（裁切状态行）
+    pub scrim_text: Color32,
+    /// 图片四周 1px 边界线（深色比画布亮一档，浅色比画布深一档）
+    pub img_line: Color32,
+    /// 图片外沿 1px 轻描边（紧贴边界线外侧）
+    pub img_halo: Color32,
+    /// 透明棋盘格两档颜色（a 为左上角格）
+    pub checker_a: Color32,
+    pub checker_b: Color32,
+    /// 裁切三分参考线
+    pub crop_guide: Color32,
+    /// 裁切手柄填充 / 描边
+    pub handle_fill: Color32,
+    pub handle_stroke: Color32,
 }
 
 impl Theme {
@@ -62,9 +116,26 @@ impl Theme {
             text: Color32::from_rgb(0xE6, 0xE8, 0xEB),
             text_dim: Color32::from_rgb(0x9A, 0xA0, 0xA8),
             accent: ACCENT,
+            accent_fill: Color32::from_rgb(0x2A, 0x6B, 0xD1),
+            on_accent: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            // 比装饰色 #4C9EFF 提亮一档：在 hover 底（深色里最亮的底）上也 >= 4.5:1
+            accent_text: Color32::from_rgb(0x66, 0xAD, 0xFF),
             hover: Color32::from_rgb(0x32, 0x36, 0x3C),
+            control: Color32::from_rgb(0x30, 0x34, 0x3A),
             danger: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+            danger_text: Color32::from_rgb(0xFF, 0xA8, 0xA0),
             shadow: Color32::from_black_alpha(90),
+            scrim: Color32::from_black_alpha(150),
+            scrim_strong: Color32::from_black_alpha(178),
+            crop_scrim: Color32::from_black_alpha(150),
+            scrim_text: Color32::from_rgb(0x9A, 0xA0, 0xA8),
+            img_line: Color32::from_rgb(0x4A, 0x4F, 0x58),
+            img_halo: Color32::from_black_alpha(150),
+            checker_a: Color32::from_rgb(0x2A, 0x2C, 0x31),
+            checker_b: Color32::from_rgb(0x33, 0x36, 0x3C),
+            crop_guide: Color32::from_white_alpha(70),
+            handle_fill: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            handle_stroke: ACCENT,
         }
     }
 
@@ -74,54 +145,101 @@ impl Theme {
             bg: Color32::from_rgb(0xF6, 0xF7, 0xF9),
             canvas: Color32::from_rgb(0xE9, 0xEB, 0xEE),
             bar: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            border: Color32::from_rgb(0xD8, 0xDC, 0xE1),
+            border: Color32::from_rgb(0xD0, 0xD5, 0xDB),
             text: Color32::from_rgb(0x1F, 0x23, 0x28),
-            text_dim: Color32::from_rgb(0x6B, 0x72, 0x7B),
+            text_dim: Color32::from_rgb(0x5E, 0x65, 0x6E),
             accent: ACCENT,
+            accent_fill: Color32::from_rgb(0x2A, 0x6B, 0xD1),
+            on_accent: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            accent_text: Color32::from_rgb(0x17, 0x5C, 0xB8),
             hover: Color32::from_rgb(0xEC, 0xEF, 0xF3),
+            control: Color32::from_rgb(0xC4, 0xC9, 0xD1),
             danger: Color32::from_rgb(0xC4, 0x2B, 0x1C),
+            danger_text: Color32::from_rgb(0xC4, 0x2B, 0x1C),
             shadow: Color32::from_black_alpha(40),
+            scrim: Color32::from_black_alpha(96),
+            scrim_strong: Color32::from_black_alpha(110),
+            crop_scrim: Color32::from_black_alpha(150),
+            scrim_text: Color32::from_rgb(0xF0, 0xF1, 0xF3),
+            img_line: Color32::from_rgb(0xA4, 0xAC, 0xB7),
+            img_halo: Color32::from_black_alpha(30),
+            checker_a: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            checker_b: Color32::from_rgb(0xE9, 0xEB, 0xEE),
+            crop_guide: Color32::from_black_alpha(80),
+            handle_fill: Color32::from_rgb(0x2A, 0x6B, 0xD1),
+            handle_stroke: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         }
     }
 
     pub fn of(mode: ThemeMode) -> Self {
-        match mode {
-            ThemeMode::Dark => Self::dark(),
+        match mode.resolve() {
             ThemeMode::Light => Self::light(),
+            _ => Self::dark(),
         }
+    }
+
+    pub fn is_light(&self) -> bool {
+        self.mode == ThemeMode::Light
     }
 
     /// 应用到 egui 全局样式。
     pub fn apply(&self, ctx: &eframe::egui::Context) {
-        let mut v = match self.mode {
-            ThemeMode::Dark => Visuals::dark(),
-            ThemeMode::Light => Visuals::light(),
-        };
+        let mut v = if self.is_light() { Visuals::light() } else { Visuals::dark() };
         v.panel_fill = self.bg;
         v.window_fill = self.bg;
         v.extreme_bg_color = self.canvas;
         v.faint_bg_color = self.hover;
+        v.code_bg_color = self.hover;
+        v.hyperlink_color = self.accent_text;
         v.override_text_color = Some(self.text);
+        v.widgets.noninteractive.bg_fill = self.bg;
+        v.widgets.noninteractive.weak_bg_fill = self.bg;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border);
-        v.widgets.inactive.bg_fill = self.bar;
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text);
+        v.widgets.inactive.bg_fill = self.control;
         v.widgets.inactive.weak_bg_fill = self.bar;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text);
         v.widgets.hovered.bg_fill = self.hover;
         v.widgets.hovered.weak_bg_fill = self.hover;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, self.accent);
         v.widgets.hovered.fg_stroke = Stroke::new(1.0, self.text);
-        v.widgets.active.bg_fill = self.accent;
-        v.widgets.active.weak_bg_fill = self.accent;
-        v.selection.bg_fill = self.accent.gamma_multiply(0.45);
-        v.selection.stroke = Stroke::new(1.0, self.accent);
+        v.widgets.active.bg_fill = self.accent_fill;
+        v.widgets.active.weak_bg_fill = self.accent_fill;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, self.accent);
+        // 注意：egui 的 RichText::strong() 取的就是 active.fg_stroke，这里不能换成 on_accent，
+        // 否则浅色下标题文字会变成白字看不见。
+        v.widgets.active.fg_stroke = Stroke::new(1.0, self.text);
+        v.widgets.open.bg_fill = self.hover;
+        v.widgets.open.weak_bg_fill = self.hover;
+        v.widgets.open.bg_stroke = Stroke::new(1.0, self.border);
+        v.widgets.open.fg_stroke = Stroke::new(1.0, self.text);
+        v.selection.bg_fill = self.accent.gamma_multiply(if self.is_light() { 0.35 } else { 0.45 });
+        v.selection.stroke = Stroke::new(1.0, self.accent_text);
         v.window_stroke = Stroke::new(1.0, self.border);
         v.window_rounding = Rounding::same(10.0);
         v.menu_rounding = Rounding::same(8.0);
-        ctx.set_visuals(v);
-
+        v.window_shadow = egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 8.0),
+            blur: 22.0,
+            spread: 0.0,
+            color: self.shadow,
+        };
+        v.popup_shadow = egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 6.0),
+            blur: 18.0,
+            spread: 0.0,
+            color: self.shadow,
+        };
+        // 固定 egui 内部的主题槽为 Dark，并把我们这一份 Visuals 写进 Dark 槽。
+        // egui 自己的「跟随系统」会在 Windows 亮/暗切换时改用另一份默认 style 把配色盖掉；
+        // 明暗完全由 Theme 自己管理，egui 只负责拿这份 style 画控件。
+        ctx.set_theme(egui::ThemePreference::Dark);
         let mut style = (*ctx.style()).clone();
+        style.visuals = v;
         style.spacing.item_spacing = egui::vec2(6.0, 4.0);
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        ctx.set_style_of(egui::Theme::Dark, style.clone());
         ctx.set_style(style);
     }
 }
-

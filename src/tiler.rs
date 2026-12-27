@@ -37,6 +37,13 @@ pub struct Doc {
     pub file_bytes: u64,
     /// 是否来自外挂解码插件（插件 id）。
     pub from_plugin: Option<String>,
+    /// 是否存在实际透明像素（任一像素 alpha < 255）。只有为 true 才铺透明棋盘格。
+    pub has_alpha: bool,
+}
+
+/// 扫描 BGRA 像素里是否有 alpha < 255 的像素。
+pub fn has_transparency(bgra: &[u8]) -> bool {
+    bgra.chunks_exact(4).any(|p| p[3] != 255)
 }
 
 impl Doc {

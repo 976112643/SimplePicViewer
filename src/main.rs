@@ -24,6 +24,7 @@ mod native;
 mod plugins;
 mod render;
 mod settings;
+mod system;
 mod theme;
 mod tiler;
 
@@ -293,11 +294,16 @@ fn main() -> eframe::Result<()> {
         desc
     });
 
+    // 窗口 / 任务栏 / Alt+Tab 图标：与 assets\icon.ico 同源的 256 RGBA（由 make_icon.py 一并导出）
+    let icon_rgba = include_bytes!("../assets/icon_256.rgba").to_vec();
+    let window_icon = eframe::egui::IconData { rgba: icon_rgba, width: 256, height: 256 };
+
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([560.0, 420.0])
             .with_decorations(false)
+            .with_icon(window_icon)
             .with_title("简单图片查看器"),
         vsync: true,
         wgpu_options,

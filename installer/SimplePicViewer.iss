@@ -37,7 +37,9 @@ DefaultDirName={autopf}\{#AppKey}
 DefaultGroupName={#AppName}
 DisableDirPage=auto
 DisableProgramGroupPage=yes
-UninstallDisplayIcon={app}\{#AppExe}
+; 安装程序自身图标 + 卸载列表图标 + 安装目录内随包图标（三处同一套 assets\icon.ico）
+SetupIconFile=..\assets\icon.ico
+UninstallDisplayIcon={app}\icon.ico
 OutputDir=out
 OutputBaseFilename=SimplePicViewer-Setup-0.1.0
 Compression=lzma2
@@ -58,13 +60,15 @@ Name: "launchicon"; Description: "安装完成后启动简单图片查看器"; G
 ; 单文件 exe，无附带 DLL、无 VC 运行库依赖（Rust + MSVC 静态 CRT）
 Source: "..\_target\release\SimplePicViewer.exe"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
 Source: "..\dist\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
+; 应用图标（与 exe 资源内嵌图标同一套），供快捷方式与卸载项引用
+Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; 随包插件（SVG 解码等），卸载时不删除目录，用户可自行增删
 Source: "..\dist\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\icon.ico"
 Name: "{group}\卸载 {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
 
 ; -----------------------------------------------------------------------------
 ; 注册表注册段（全部 HKCU）。键名与值名对应 src\assoc.rs 的 register()：
