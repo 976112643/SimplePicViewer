@@ -19,6 +19,7 @@ mod bench2;
 mod decode;
 mod edit;
 mod encode;
+mod memprobe;
 mod native;
 mod plugins;
 mod render;
@@ -64,6 +65,8 @@ fn main() -> eframe::Result<()> {
     let mut unreg_removed: Option<Vec<String>> = None;
     let mut plugins_mode: Option<Option<PathBuf>> = None;
     let mut decode_files: Vec<PathBuf> = Vec::new();
+    let mut mem_out: Option<PathBuf> = None;
+    let mut mem_files: Vec<PathBuf> = Vec::new();
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -86,6 +89,16 @@ fn main() -> eframe::Result<()> {
                 }
             }
             "--shot" => shot_dir = args.next().map(PathBuf::from),
+            // 内存自检：--mem <out.json> <图片...>（按序打开采样 + 启动阶段打点）
+            "--mem" => {
+                mem_out = args.next().map(PathBuf::from);
+                while let Some(p) = args.peek() {
+                    if p.starts_with("--") {
+                        break;
+                    }
+                    mem_files.push(PathBuf::from(args.next().unwrap()));
+                }
+            }
             "--tab-once" => {
                 INJECT_TAB.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -260,7 +273,25 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    let app_args = app::Args { open, bench_out, bench_files, bench2_out, bench2_files, shot_dir };
+    let app_args = app::Args { open, bench_out, bench_files, bench2_out, bench2_files, shot_dir, mem_out, mem_files };
+
+    // 内存自检：在 eframe 之前先记一个点（此时只有进程本体 + 已加载 DLL）
+    if app_args.mem_out.is_some() {
+        memprobe::enable();
+        memprobe::stage("main: 进入 eframe 之前");
+    }
+
+    // wgpu 设备显存分配策略：egui-wgpu 的默认值是 MemoryHints::Performance，
+    // 在 DX12 后端会让 gpu-allocator 一次性建 256MB（显存）+ 64MB（主机可见）的堆块，
+    // 空窗口也要先付这 320MB 的提交量。改成 MemoryUsage 后堆块按 8MB / 4MB 起步、不够再扩，
+    // 瓦片本身只有 1MB 一块，够用。
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    let egui_descriptor = wgpu_options.device_descriptor.clone();
+    wgpu_options.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut desc = egui_descriptor(adapter);
+        desc.memory_hints = eframe::wgpu::MemoryHints::MemoryUsage;
+        desc
+    });
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -269,6 +300,7 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_title("简单图片查看器"),
         vsync: true,
+        wgpu_options,
         ..Default::default()
     };
 

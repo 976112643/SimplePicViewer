@@ -1,0 +1,48 @@
+== mode=perf alloc=1024KB ==
+0 进程启动                             ws=    7.5 MB   private=    2.1 MB
+1 Instance::new(DX12) 之后           ws=    8.9 MB   private=    2.8 MB
+   adapter: NVIDIA GeForce GTX 1650 | Dx12 | DiscreteGpu
+2 request_adapter 之后               ws=   77.6 MB   private=  117.0 MB
+3 request_device 之后（尚无资源）          ws=   80.8 MB   private=  405.9 MB
+4 create_buffer(显存) 之后             ws=   80.9 MB   private=  405.9 MB
+5 write_buffer + poll 之后           ws=  145.0 MB   private=  470.0 MB
+6 4MB 纹理上传之后                       ws=  149.2 MB   private=  474.0 MB
+7 释放资源之后（堆块仍在池里）                   ws=  149.2 MB   private=  474.0 MB
+8 销毁 device 之后                     ws=  149.3 MB   private=  474.0 MB
+
+== mode=usage alloc=1024KB ==
+0 进程启动                             ws=    7.5 MB   private=    2.2 MB
+1 Instance::new(DX12) 之后           ws=    8.9 MB   private=    2.8 MB
+   adapter: NVIDIA GeForce GTX 1650 | Dx12 | DiscreteGpu
+2 request_adapter 之后               ws=   77.8 MB   private=  118.8 MB
+3 request_device 之后（尚无资源）          ws=   81.2 MB   private=  160.2 MB
+4 create_buffer(显存) 之后             ws=   81.3 MB   private=  160.2 MB
+5 write_buffer + poll 之后           ws=   84.6 MB   private=  160.2 MB
+6 4MB 纹理上传之后                       ws=   92.7 MB   private=  164.2 MB
+7 释放资源之后（堆块仍在池里）                   ws=   92.7 MB   private=  164.2 MB
+8 销毁 device 之后                     ws=   92.9 MB   private=  164.2 MB
+
+== mode=manual16 alloc=1024KB ==
+0 进程启动                             ws=    7.5 MB   private=    2.2 MB
+1 Instance::new(DX12) 之后           ws=    8.9 MB   private=    3.0 MB
+   adapter: NVIDIA GeForce GTX 1650 | Dx12 | DiscreteGpu
+2 request_adapter 之后               ws=   77.6 MB   private=  116.9 MB
+3 request_device 之后（尚无资源）          ws=   81.1 MB   private=  167.1 MB
+4 create_buffer(显存) 之后             ws=   81.2 MB   private=  167.1 MB
+5 write_buffer + poll 之后           ws=   89.4 MB   private=  175.1 MB
+6 4MB 纹理上传之后                       ws=   93.6 MB   private=  179.1 MB
+7 释放资源之后（堆块仍在池里）                   ws=   93.6 MB   private=  179.1 MB
+8 销毁 device 之后                     ws=   93.7 MB   private=  179.1 MB
+
+== mode=manual32 alloc=1024KB ==
+0 进程启动                             ws=    7.5 MB   private=    2.2 MB
+1 Instance::new(DX12) 之后           ws=    8.9 MB   private=    2.9 MB
+   adapter: NVIDIA GeForce GTX 1650 | Dx12 | DiscreteGpu
+2 request_adapter 之后               ws=   77.7 MB   private=  116.8 MB
+3 request_device 之后（尚无资源）          ws=   81.1 MB   private=  181.3 MB
+4 create_buffer(显存) 之后             ws=   81.1 MB   private=  181.3 MB
+5 write_buffer + poll 之后           ws=   97.3 MB   private=  190.9 MB
+6 4MB 纹理上传之后                       ws=  101.5 MB   private=  194.9 MB
+7 释放资源之后（堆块仍在池里）                   ws=  101.5 MB   private=  194.9 MB
+8 销毁 device 之后                     ws=  101.6 MB   private=  194.9 MB
+

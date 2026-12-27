@@ -15,3 +15,7 @@
 /_scratch_thumbs.rs
 /bench/many
 /bench/stage2_work.*
+
+# 一次性内存探针（wgpu 分阶段）与内存测试样本副本
+/_memprobe
+/bench/mem

@@ -43,6 +43,9 @@ pub struct Args {
     pub bench2_out: Option<PathBuf>,
     pub bench2_files: Vec<PathBuf>,
     pub shot_dir: Option<PathBuf>,
+    /// `--mem <out.json> <图片...>`：内存自检（见 memprobe.rs）
+    pub mem_out: Option<PathBuf>,
+    pub mem_files: Vec<PathBuf>,
 }
 
 /// 界面模式：看图 / 裁切。
@@ -327,29 +330,43 @@ pub struct App {
     dbg_at: Instant,
     shot_pending: bool,
     shot_armed: bool,
+    /// 内存自检的切图采样状态机（`--mem` 才为 Some）
+    mem: Option<crate::memprobe::MemRun>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
+        crate::memprobe::stage("App::new 入口（窗口/wgpu device 已创建）");
         setup_fonts(&cc.egui_ctx);
+        crate::memprobe::stage("setup_fonts 之后");
         let settings = Settings::load();
         let theme = Theme::of(ThemeMode::parse(&settings.theme_str));
         theme.apply(&cc.egui_ctx);
 
         let host = PluginHost::load_all(|id, d| settings.plugin_on(id, d));
+        crate::memprobe::stage("插件加载之后");
         let rs = cc
             .wgpu_render_state
             .clone()
             .expect("需要 wgpu 后端（eframe 的 wgpu feature）");
         let pool_obj = TilePool::new(&rs.device, rs.target_format, settings.cache_mb);
+        crate::memprobe::stage("TilePool::new 之后");
         let bgl = pool_obj.bgl();
         let res = RenderRes::new(&rs, bgl);
         rs.renderer.write().callback_resources.insert(res);
+        crate::memprobe::stage("RenderRes::new 之后");
         let pool: render::SharedPool = Arc::new(Mutex::new(pool_obj));
 
         let mut bench = None;
         let mut bench2 = None;
         let mut open = args.open.clone();
+        let mut mem = None;
+        if let Some(out) = args.mem_out.clone() {
+            mem = Some(crate::memprobe::MemRun::new(out, args.mem_files.clone(), 1500));
+            if let Some(f) = args.mem_files.first() {
+                open = Some(f.clone());
+            }
+        }
         if let Some(out) = args.bench_out.clone() {
             bench = Some(Bench::new(out));
             if let Some(f) = args.bench_files.first() {
@@ -422,7 +439,12 @@ impl App {
             dbg_at: Instant::now(),
             shot_pending: false,
             shot_armed: false,
+            mem,
         };
+        if app.mem.is_some() {
+            // 自检模式不弹首次引导，避免界面状态影响采样
+            app.wizard = None;
+        }
         if app.shot_dir.is_some() {
             // 截图模式不弹首次引导，保证画面干净
             app.wizard = None;
@@ -3391,11 +3413,100 @@ impl App {
             }
         }
     }
+
+    /// `--mem` 自检：按顺序打开 mem.files 里的每张图，就绪并稳定后采样；
+    /// 全部跑完落盘 JSON 并退出。
+    fn mem_step(&mut self, ctx: &egui::Context) {
+        crate::memprobe::timer_stage();
+        let Some(mut m) = self.mem.take() else { return };
+        if m.finished {
+            self.mem = Some(m);
+            return;
+        }
+        // 自检期间持续驱动重绘（否则空闲时 update 不再被调用，采样就停住了）
+        ctx.request_repaint_after(crate::memprobe::wait_hint());
+
+        if m.files.is_empty() {
+            // 空窗口基线模式：跑满 6.5s（覆盖 t+1s / t+3s / t+6s 三个点）后退出
+            if m.wall0.elapsed() >= std::time::Duration::from_millis(6500) {
+                self.mem_finish(&mut m, ctx);
+                return;
+            }
+            self.mem = Some(m);
+            return;
+        }
+        if m.step >= m.files.len() {
+            self.mem_finish(&mut m, ctx);
+            return;
+        }
+        let target = m.files[m.step].clone();
+        let ready = match &self.doc {
+            Some(d) => {
+                d.path == target
+                    && self.load_rx.is_none()
+                    && self.worker.as_ref().map(|w| w.inflight_count() == 0).unwrap_or(true)
+            }
+            None => false,
+        };
+        if ready {
+            if m.ready_ms.is_none() {
+                m.ready_ms = Some(m.entered.elapsed().as_millis() as u64);
+            }
+            let waited = m.entered.elapsed().as_millis() as u64;
+            if waited >= m.ready_ms.unwrap_or(0) + m.settle_ms {
+                let pool = self.pool();
+                let detail = format!(
+                    "pool={:.1}MB/{}块 doc={:.1}MB files={}",
+                    pool.bytes() as f64 / 1048576.0,
+                    pool.len(),
+                    self.doc.as_ref().map(|d| d.pixels.len() as f64 / 1048576.0).unwrap_or(0.0),
+                    self.files.len()
+                );
+                drop(pool);
+                let label = format!(
+                    "{}#{} open:{}",
+                    if m.step == 0 { "首张" } else { "切到" },
+                    m.step + 1,
+                    crate::memprobe::file_short(&target)
+                );
+                m.samples.push(crate::memprobe::sample(&label, Some(detail), &m.wall0, &m.entered));
+                m.step += 1;
+                if m.step >= m.files.len() {
+                    self.mem_finish(&mut m, ctx);
+                    return;
+                }
+                m.entered = Instant::now();
+                m.ready_ms = None;
+                let next = m.files[m.step].clone();
+                self.open_path(next);
+            }
+        }
+        self.mem = Some(m);
+    }
+
+    fn mem_finish(&mut self, m: &mut crate::memprobe::MemRun, _ctx: &egui::Context) {
+        if !m.finished {
+            m.notes.push(format!(
+                "总共 {} 步，墙钟 {:.1}s",
+                m.samples.len(),
+                m.wall0.elapsed().as_secs_f64()
+            ));
+            m.notes.push("采样点=doc 就绪且瓦片生成线程无在途任务后，再等 1500ms".into());
+            crate::memprobe::write_report(m, &[]);
+            m.finished = true;
+        }
+        std::process::exit(0);
+    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_no += 1;
+        if self.frame_no == 1 {
+            crate::memprobe::stage("第 1 帧 update");
+        } else if self.frame_no == 2 {
+            crate::memprobe::stage("第 1 帧渲染完成");
+        }
         self.ui_ctx = Some(ctx.clone());
         // 自检用：把一条 Tab 键事件塞进本帧原始事件队列，走和真实按键完全相同的处理分支
         if self.doc.is_some()
@@ -3428,6 +3539,7 @@ impl eframe::App for App {
         self.bench_step(ctx);
         self.bench2_step(ctx);
         self.shot_step(ctx);
+        self.mem_step(ctx);
         self.first_frame_done = true;
     }
 
