@@ -1,25 +1,11 @@
 /target
 /_target
-/shots
-/shots2
-/shots3
-/shots4
-/shots5
-/shots6
-/_smoke*.png
 /dist/*.exe
-# 真实窗口交互测试用的临时目录（见 docs/REPORT-第三阶段.md §4.3）
+
+# 临时测试目录与中间产物
 /_deltest
 /_deltest_bak
+/bench/stage2_work.*
 
 # 本地第三方静态库与源码树（LibRaw / libheif / libde265），不入库
 /vendor
-# 临时与测试产物
-/_migbak
-/_scratch_thumbs.rs
-/bench/many
-/bench/stage2_work.*
-
-# 一次性内存探针（wgpu 分阶段）与内存测试样本副本
-/_memprobe
-/bench/mem
