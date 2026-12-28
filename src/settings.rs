@@ -46,10 +46,12 @@ fn default_theme() -> String {
 }
 
 fn default_assoc_exts() -> Vec<String> {
-    ["jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
+    [
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "cr2", "nef", "arw",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 pub fn dir() -> PathBuf {

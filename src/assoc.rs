@@ -2,7 +2,8 @@
 //!
 //! 策略：
 //! 1. 只注册「自己的 ProgID + Capabilities + RegisteredApplications」，不写 `UserChoice`、不静默改扩展名默认值；
-//! 2. 是否设为默认交给系统流程：注册好能力后调 `SHOpenWithDialog`，由用户勾「始终使用」；
+//! 2. 是否设为默认交给系统「默认应用」设置页：Windows 10 起系统只允许用户在设置里确认默认应用，
+//!    程序负责把格式登记完整并打开系统设置页（Windows 11 可直接打开本应用对应的设置页）；
 //! 3. 右键菜单用静态注册 `SystemFileAssociations\image\shell`，不写 COM Shell 扩展；
 //! 4. 取消勾选时的清理顺序：先改 Capabilities 与 OpenWithProgids，**确认没有任何扩展名的
 //!    UserChoice 还指向本 ProgID** 后才删除 ProgID 本体，避免「UserChoice 指向已删除 ProgID」。
@@ -93,20 +94,8 @@ unsafe extern "system" {
     fn RegCloseKey(hkey: Hkey) -> i32;
 }
 
-#[repr(C)]
-struct OpenAsInfo {
-    pcsz_file: *const u16,
-    pcsz_class: *const u16,
-    oaif_in_flags: u32,
-}
-
-const OAIF_ALLOW_REGISTRATION: u32 = 0x1;
-const OAIF_EXEC: u32 = 0x4;
-const SW_SHOWNORMAL: i32 = 1;
-
 #[link(name = "shell32")]
 unsafe extern "system" {
-    fn SHOpenWithDialog(hwndparent: isize, poainfo: *const OpenAsInfo) -> i32;
     fn ShellExecuteW(
         hwnd: isize,
         lpoperation: *const u16,
@@ -115,7 +104,11 @@ unsafe extern "system" {
         lpdirectory: *const u16,
         nshowcmd: i32,
     ) -> isize;
+    fn SHChangeNotify(weventid: i32, uflags: u32, dwitem1: *const core::ffi::c_void, dwitem2: *const core::ffi::c_void);
 }
+
+const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+const SHCNF_IDLIST: u32 = 0x0000;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -282,6 +275,19 @@ pub fn scan_userchoice_for(progid: &str) -> Vec<String> {
 
 // ---------------- 对外功能 ----------------
 
+/// 全部登记/支持的图片格式（不带点）：用于安装器登记与「默认应用」能力声明。
+pub fn all_exts() -> Vec<String> {
+    FORMAT_GROUPS
+        .iter()
+        .flat_map(|g| g.exts.iter().map(|e| (*e).to_string()))
+        .collect()
+}
+
+/// 通知 Shell：关联登记已变化，让「打开方式」列表与右键菜单立即刷新。
+pub fn notify_assoc_changed() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+}
+
 /// 注册（或更新）本程序：ProgID、Capabilities 只包含 `exts` 里的扩展名、RegisteredApplications、右键菜单。
 pub fn register(exe: &Path, exts: &[String]) -> Result<(), String> {
     let exe_s = exe.display().to_string();
@@ -297,7 +303,7 @@ pub fn register(exe: &Path, exts: &[String]) -> Result<(), String> {
     // 2) Capabilities（先整体清掉 FileAssociations 再写勾选项，保证「取消勾选即不再注册」）
     let caps = format!("Software\\{APP_KEY}\\Capabilities");
     del_tree(HKEY_CURRENT_USER, &format!("{caps}\\FileAssociations"));
-    set_sz(HKEY_CURRENT_USER, &caps, Some("ApplicationName"), APP_KEY)?;
+    set_sz(HKEY_CURRENT_USER, &caps, Some("ApplicationName"), "简单图片查看器")?;
     set_sz(
         HKEY_CURRENT_USER,
         &caps,
@@ -343,6 +349,7 @@ pub fn register(exe: &Path, exts: &[String]) -> Result<(), String> {
         set_sz(HKEY_CURRENT_USER, &menu, Some("Icon"), &format!("\"{exe_s}\",0"))?;
         set_sz(HKEY_CURRENT_USER, &format!("{menu}\\command"), None, &cmd)?;
     }
+    notify_assoc_changed();
     Ok(())
 }
 
@@ -460,25 +467,32 @@ pub fn current_default_label(exts: &[&str]) -> String {
     "当前：未关联".into()
 }
 
-/// 拉起系统「打开方式」对话框（一次只能确认一个扩展名，此处用给定样本文件）。
-pub fn open_with_dialog(sample: &Path) -> Result<(), String> {
-    let wfile = wide(&sample.display().to_string());
-    let info = OpenAsInfo {
-        pcsz_file: wfile.as_ptr(),
-        pcsz_class: std::ptr::null(),
-        oaif_in_flags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
-    };
-    let hr = unsafe { SHOpenWithDialog(0, &info) };
-    if hr < 0 {
-        return Err(format!("SHOpenWithDialog 返回 0x{:08X}", hr as u32));
-    }
-    Ok(())
+/// 当前 Windows 版本 build 号（读注册表，不依赖已弃用的 GetVersionEx）。
+pub fn windows_build() -> u32 {
+    get_sz(
+        HKEY_LOCAL_MACHINE,
+        "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+        Some("CurrentBuildNumber"),
+    )
+    .and_then(|s| s.trim().parse::<u32>().ok())
+    .unwrap_or(0)
 }
 
-/// 打开系统「默认应用」设置页（批量确认要用它，程序不能替用户决定）。
+/// 系统「默认应用」设置页 URI。
+/// Windows 11 21H2+ 支持带 registeredAppUser 直达本应用设置页；Windows 10 只支持通用页。
+pub fn default_apps_uri() -> String {
+    if windows_build() >= 22000 {
+        format!("ms-settings:defaultapps?registeredAppUser={APP_KEY}")
+    } else {
+        "ms-settings:defaultapps".to_string()
+    }
+}
+
+/// 打开系统「默认应用」设置页。Windows 10 起默认应用只能由用户在此确认；
+/// 本程序只负责把格式登记完整并拉起设置页，不写 UserChoice。
 pub fn open_default_apps_settings() {
     let op = wide("open");
-    let target = wide("ms-settings:defaultapps");
+    let target = wide(&default_apps_uri());
     unsafe {
         ShellExecuteW(
             0,
@@ -486,20 +500,7 @@ pub fn open_default_apps_settings() {
             target.as_ptr(),
             std::ptr::null(),
             std::ptr::null(),
-            SW_SHOWNORMAL,
+            1, // SW_SHOWNORMAL
         );
     }
-}
-
-/// 没有当前图片时，写一个 1×1 PNG 作为对话框的样本文件。
-pub fn sample_png() -> std::path::PathBuf {
-    const PNG_1X1: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
-        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
-        0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D,
-        0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
-    let p = std::env::temp_dir().join("simplepicviewer_sample.png");
-    let _ = std::fs::write(&p, PNG_1X1);
-    p
 }

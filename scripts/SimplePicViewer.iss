@@ -9,7 +9,9 @@
 ;
 ; 说明：本脚本【不】写 HKCU\...\Explorer\FileExts\*\UserChoice。
 ; Windows 对 UserChoice 的 ProgId 带哈希保护，第三方程序写入会被系统忽略或重置；
-; 默认程序归属交给系统「打开方式 / 默认应用」流程（与 assoc.rs 策略一致）。
+; 默认程序归属交给系统「默认应用」设置页（与 assoc.rs 策略一致）。
+; 安装完成后默认勾选的可选任务 `defaultapp` 会启动主程序的 `--assoc-dialog`：
+; 登记全部图片格式并打开默认应用引导卡片，同时拉起系统「默认应用」设置页，由用户亲自确认。
 ; =============================================================================
 
 #define AppName "简单图片查看器"
@@ -45,14 +47,18 @@ OutputBaseFilename=SimplePicViewer-Setup-0.1.0
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; 安装/卸载后通知 Shell 刷新「打开方式」列表与右键菜单（只做刷新，不改默认应用）
+ChangesAssociations=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
-Name: "en"; MessagesFile: "compiler:Languages\English.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
+; 默认勾选：安装完成后引导到系统「默认应用」设置，由用户确认默认图片查看器
+Name: "defaultapp"; Description: "将简单图片查看器设为默认图片查看器（安装完成后打开系统默认应用设置）"; GroupDescription: "默认打开方式:"
 Name: "desktopicon"; Description: "在桌面创建快捷方式"; GroupDescription: "附加图标:"
 Name: "launchicon"; Description: "安装完成后启动简单图片查看器"; GroupDescription: "其它:"
 
@@ -62,7 +68,7 @@ Source: "..\_target\release\SimplePicViewer.exe"; DestDir: "{app}"; DestName: "{
 Source: "..\dist\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; 应用图标（与 exe 资源内嵌图标同一套），供快捷方式与卸载项引用
 Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
-; 随包插件（SVG 解码等），卸载时不删除目录，用户可自行增删
+; 随包插件（SVG 解码等）；卸载时删除随包文件，用户自行添加的插件保留
 Source: "..\dist\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -88,8 +94,9 @@ Root: HKCU; Subkey: "Software\Classes\{#ProgID}\DefaultIcon"; ValueType: string;
 Root: HKCU; Subkey: "Software\Classes\{#ProgID}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Flags: uninsdeletekey
 
 ; 2) Capabilities —— Software\SimplePicViewer\Capabilities
-Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppKey}"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "本机自用看图工具"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\{#AppKey}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "简单图片查看器"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "轻量图片查看器，支持大图流畅缩放与常用编辑"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#AppExe}"",0"; Flags: uninsdeletekey
 ; FileAssociations：扩展名 -> ProgID（扩展名列表与 assoc.rs FORMAT_GROUPS 一致）
 Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpg"; ValueData: "{#ProgID}"; Flags: uninsdeletekey
@@ -130,8 +137,19 @@ Root: HKCU; Subkey: "Software\Classes\.nef\OpenWithProgids"; ValueType: string; 
 Root: HKCU; Subkey: "Software\Classes\.arw\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "启动简单图片查看器"; Tasks: launchicon; Flags: nowait postinstall skipifsilent
+; 默认勾选的任务：打开主程序的默认应用引导卡片，并自动拉起系统「默认应用」设置页。
+; 该任务勾选时不再重复启动第二个主程序实例（同一窗口已打开）。
+Filename: "{app}\{#AppExe}"; Parameters: "--assoc-dialog"; Description: "将简单图片查看器设为默认图片查看器"; Tasks: defaultapp; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "启动简单图片查看器"; Tasks: launchicon; Check: not DefaultAppSelected; Flags: nowait postinstall skipifsilent
 
-; 卸载时若安装目录已空则删除；注册表项由上面 [Registry] 的 uninsdelete* 标志清理。
+; 卸载时清理安装目录（仅删空目录，用户自行放入的文件/插件保留）；注册表项由 [Registry] 的 uninsdelete* 清理。
 [UninstallDelete]
+Type: dirifempty; Name: "{app}\plugins\svg_decoder"
+Type: dirifempty; Name: "{app}\plugins"
 Type: dirifempty; Name: "{app}"
+
+[Code]
+function DefaultAppSelected(): Boolean;
+begin
+  Result := WizardIsTaskSelected('defaultapp');
+end;

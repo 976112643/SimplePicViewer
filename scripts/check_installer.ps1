@@ -188,6 +188,13 @@ Add-Check ($forbidden.Count -eq 0) '未写入 UserChoice / FileExts' (($forbidde
 # ---- 9. PrivilegesRequired=lowest ----
 Add-Check ($iss -match 'PrivilegesRequired=lowest') 'per-user 安装（PrivilegesRequired=lowest）'
 
+# ---- 9b. 默认应用任务 / 引导入口 ----
+Add-Check ($iss -match 'Name:\s*"defaultapp"') '默认勾选任务 defaultapp 存在'
+Add-Check ($iss -match 'Parameters:\s*"--assoc-dialog"') '[Run] 通过 --assoc-dialog 打开默认应用引导'
+Add-Check ($iss -match 'ChangesAssociations=yes') '安装器设置 ChangesAssociations=yes 刷新 Shell 关联列表'
+Add-Check ($iss -match 'Subkey:\s*"Software\\\{#AppKey\}"') '安装器登记 Software\<APP_KEY> 整键并在卸载时清理'
+Add-Check ($iss -match 'DefaultAppSelected') '[Run] 勾选默认应用任务时不重复启动第二个主程序'
+
 # ---- 10. [Files] 源文件存在性；暂未构建完成的标 SKIP，不算 FAIL ----
 $fileLines = $issLines | Where-Object { $_ -match 'Source:\s*"' }
 $existingFiles = New-Object System.Collections.Generic.List[string]

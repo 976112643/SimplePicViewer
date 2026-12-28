@@ -343,6 +343,8 @@ pub struct Args {
     /// `--mem <out.json> <图片...>`：内存自检（见 memprobe.rs）
     pub mem_out: Option<PathBuf>,
     pub mem_files: Vec<PathBuf>,
+    /// `--assoc-dialog`：安装完成后直接打开默认应用设置引导卡片
+    pub assoc_prompt: bool,
 }
 
 /// 界面模式：看图 / 裁切。
@@ -690,7 +692,12 @@ impl App {
         }
         setup_fonts(&cc.egui_ctx);
         crate::memprobe::stage("setup_fonts 之后");
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        if args.assoc_prompt {
+            // 安装器勾选「设为默认图片查看器」时：勾选全部支持的图片格式，直接显示默认应用引导卡片
+            settings.assoc_exts = crate::assoc::all_exts();
+            let _ = settings.save();
+        }
         let theme = Theme::of(ThemeMode::parse(&settings.theme_str));
         theme.apply(&cc.egui_ctx);
 
@@ -736,7 +743,13 @@ impl App {
             files = scan_dir(p);
             index = files.iter().position(|f| f == p).unwrap_or(0);
         }
-        let wizard = if settings.first_run_done { None } else { Some(0) };
+        let wizard = if args.assoc_prompt {
+            Some(1)
+        } else if settings.first_run_done {
+            None
+        } else {
+            Some(0)
+        };
 
         let mut app = Self {
             settings,
@@ -3709,7 +3722,7 @@ impl App {
             ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(
-                    "勾选 = 点「设为默认」时一并发起关联请求（由你在系统弹窗里勾「始终使用」）；取消勾选 = 不再为该格式注册 ProgID 与右键项，并清理已注册项。",
+                    "勾选 = 注册为本程序可处理的格式（ProgID、右键菜单、打开方式列表）；是否设为默认由你在系统「默认应用」里确认。",
                 )
                 .size(11.0)
                 .color(theme.text_dim),
@@ -3717,7 +3730,7 @@ impl App {
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(
-                    "程序无法单方面把默认还给别的程序（UserChoice 有哈希保护）；取消勾选后如果本程序仍是当前默认，需到系统设置里改回。",
+                    "Windows 10/11 不允许程序替代用户改默认：点下方按钮打开系统「默认应用」，在「按应用设置默认值」里选择「简单图片查看器」并设为默认即可；Windows 11 会直接打开本应用的设置页。",
                 )
                 .size(11.0)
                 .color(theme.danger_text),
@@ -3727,12 +3740,9 @@ impl App {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let label = format!("设为默认（已选 {} 项）…", sel);
+            let label = format!("打开默认应用设置（已选 {} 项）…", sel);
             if btn_primary(ui, &label, &theme).clicked() {
                 self.launch_assoc_dialog();
-            }
-            if btn_secondary(ui, "系统默认应用设置", &theme).clicked() {
-                crate::assoc::open_default_apps_settings();
             }
         });
         if let Some(e2) = pending {
@@ -3772,14 +3782,7 @@ impl App {
             self.error = Some((format!("注册失败：{e}"), Instant::now()));
             return;
         }
-        let sample = self
-            .doc
-            .as_ref()
-            .map(|d| d.path.clone())
-            .unwrap_or_else(crate::assoc::sample_png);
-        if let Err(e) = crate::assoc::open_with_dialog(&sample) {
-            self.error = Some((format!("打开方式对话框失败：{e}"), Instant::now()));
-        }
+        crate::assoc::open_default_apps_settings();
         self.settings.assoc_prompted = true;
         let _ = self.settings.save();
     }
@@ -3852,17 +3855,25 @@ impl App {
                         }
                     }
                     1 => {
-                        head(ui, "默认图片打开方式（可选）");
+                        head(ui, "设为默认图片查看器（可选）");
                         ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(
-                                "弹出系统「打开方式」，勾选「始终使用」即可；不想改可以跳过，以后在设置里再设。",
+                                "点下方按钮会打开系统「默认应用」设置页。在「按应用设置默认值」里选择「简单图片查看器」，把图片格式设为默认即可；Windows 11 会直接打开本应用的设置页。",
                             )
                             .size(12.0)
                             .color(theme.text),
                         );
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "安装包已登记 .jpg / .jpeg / .png / .gif / .webp / .bmp / .tif / .tiff / .heic / .heif 及 RAW 格式；系统要求由你亲自确认，程序不能替你修改默认。",
+                            )
+                            .size(11.0)
+                            .color(theme.text_dim),
+                        );
                         ui.add_space(8.0);
-                        if btn_secondary(ui, "立即设置…", &theme).clicked() {
+                        if btn_secondary(ui, "打开系统「默认应用」设置", &theme).clicked() {
                             self.launch_assoc_dialog();
                         }
                     }

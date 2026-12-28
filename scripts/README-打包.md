@@ -21,7 +21,11 @@ E:\0Projects\rust_projects\picviewer\
     ├── README-打包.md               # 本说明
     └── out\                         # 出包产物目录（build.ps1 自动创建）
 ```
-约束：打包只在 `scripts\` 内新增文件；不改动 `src\`、`Cargo.toml` 等既有文件。
+### 3.1 编译依赖
+
+- Inno Setup 6（`iscc.exe`）：官网 https://jrsoftware.org/isdl.php 。
+- 中文语言文件 `Languages\ChineseSimplified.isl`：Inno Setup 6.7.x 安装包未自带时，从官方翻译页
+  https://jrsoftware.org/files/istrans/ 下载后放入 Inno Setup 的 `Languages` 目录（`SimplePicViewer.iss` 使用 `compiler:Languages\ChineseSimplified.isl`）。
 
 ## 2. 命名对照
 
@@ -35,6 +39,8 @@ E:\0Projects\rust_projects\picviewer\
 | 默认安装目录 | `{autopf}\SimplePicViewer`（per-user，即 `%LocalAppData%\Programs\SimplePicViewer`） |
 | 配置目录 | `%APPDATA%\SimplePicViewer\settings.json`（程序自身读写，安装脚本不创建） |
 | 安装包输出 | `SimplePicViewer-Setup-0.1.0.exe` |
+| 默认应用可选任务 | `defaultapp`（默认勾选）：安装完成后启动主程序 `--assoc-dialog`，打开引导卡片并拉起系统「默认应用」设置页 |
+| 默认应用命令行 | `SimplePicViewer.exe --assoc-dialog`（引导卡片 + 系统设置）；`SimplePicViewer.exe --set-default`（仅打开系统设置） |
 
 ## 3. 一条命令出包
 
@@ -60,7 +66,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 | `%ProgramFiles%\Inno Setup 5\iscc.exe` | Inno Setup 5 |
 | `%ProgramFiles(x86)%\Inno Setup 5\iscc.exe` | Inno Setup 5（32 位目录） |
 
-Inno Setup 6 官网：https://jrsoftware.org/isdl.php （需用户自行安装，打包脚本不代装）。
+Inno Setup 6 官网：https://jrsoftware.org/isdl.php （需本机已安装；打包脚本不代装）。
+若编译提示找不到 `Languages\ChineseSimplified.isl`，按 3.1 把官方中文语言文件放入 Inno Setup 的 `Languages` 目录。
 
 ## 5. 产物在哪
 
@@ -83,8 +90,25 @@ SimplePicViewer-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 常用可选参数：
 
 - `/DIR="自定义目录"`：覆盖默认安装目录；
-- `/TASKS=desktopicon`：只勾选桌面快捷方式任务（不带则不建桌面图标）；
+- `/TASKS="defaultapp,desktopicon"`：只勾选默认应用引导任务和桌面快捷方式（静默安装默认会选中 `defaultapp`，但因 `skipifsilent` 不自动拉起界面）；
 - `/LOG="install.log"`：写安装日志。
+
+### 默认图片查看器（安装最后一步）
+
+安装向导的任务页默认勾选 **「将简单图片查看器设为默认图片查看器（安装完成后打开系统默认应用设置）」**。
+勾选后，完成页会执行 `"{app}\SimplePicViewer.exe" --assoc-dialog`：程序登记全部图片格式、打开
+「设为默认图片查看器」引导卡片，并自动拉起 Windows 系统「默认应用」设置页。若同时勾选了
+「安装完成后启动简单图片查看器」，只启动这一个带引导卡片的实例，不再重复开第二个窗口。
+
+Windows 10 / 11 的默认应用由 `UserChoice` 哈希保护，安装器不能静默替换，也不写 `UserChoice`；
+需要用户在系统界面里亲自确认：
+
+1. **Windows 10**：设置 → 应用 → 默认应用 → 按应用设置默认值 → 简单图片查看器 → 管理，
+   把 `.jpg` / `.jpeg` / `.png` / `.gif` / `.webp` / `.bmp` / `.tif` / `.tiff` / `.heic` / `.heif` 等设为简单图片查看器。
+2. **Windows 11**：`ms-settings:defaultapps?registeredAppUser=SimplePicViewer` 会直接打开本应用的默认应用设置页，
+   逐项设为默认即可。
+3. 确认后双击这些格式的图片即由 `SimplePicViewer.exe` 打开；未确认前仍由原来的默认程序（如 2345 看图王）打开。
+4. 以后可在程序设置弹窗「文件关联」页重新打开系统「默认应用」设置；命令行 `--set-default` 等价于登记全部格式并打开系统设置页。
 
 ### 静默卸载
 
@@ -106,8 +130,8 @@ SimplePicViewer-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 | `Software\Classes\SimplePicViewer.Image` | `FriendlyTypeName` | `图片` | ProgID 类型名 |
 | `Software\Classes\SimplePicViewer.Image\DefaultIcon` | `(默认)` | `"<exe>",0` | ProgID 图标 |
 | `Software\Classes\SimplePicViewer.Image\shell\open\command` | `(默认)` | `"<exe>" "%1"` | ProgID 打开动词 `open` |
-| `Software\SimplePicViewer\Capabilities` | `ApplicationName` | `SimplePicViewer` | 应用能力声明 |
-| `Software\SimplePicViewer\Capabilities` | `ApplicationDescription` | `本机自用看图工具` | 能力描述 |
+| `Software\SimplePicViewer\Capabilities` | `ApplicationName` | `简单图片查看器` | 应用能力声明（系统「默认应用」列表显示名） |
+| `Software\SimplePicViewer\Capabilities` | `ApplicationDescription` | `轻量图片查看器，支持大图流畅缩放与常用编辑` | 能力描述 |
 | `Software\SimplePicViewer\Capabilities` | `ApplicationIcon` | `"<exe>",0` | 能力图标 |
 | `Software\SimplePicViewer\Capabilities\FileAssociations` | `.jpg` / `.jpeg` / `.png` / `.gif` / `.webp` / `.bmp` / `.tif` / `.tiff` / `.heic` / `.heif` / `.cr2` / `.nef` / `.arw` | `SimplePicViewer.Image` | 扩展名关联（13 个） |
 | `Software\RegisteredApplications` | `SimplePicViewer` | `Software\SimplePicViewer\Capabilities` | 注册到「默认应用」 |
@@ -118,8 +142,8 @@ SimplePicViewer-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 
 ### 7.2 卸载时清理
 
+- `Software\SimplePicViewer`（整键，含 `Capabilities` 与 `FileAssociations`）；
 - `Software\Classes\SimplePicViewer.Image`（整键，含 `DefaultIcon`、`shell\open\command`）；
-- `Software\SimplePicViewer\Capabilities`（整键，含 `FileAssociations`）；
 - `Software\RegisteredApplications` 下的 `SimplePicViewer` 值；
 - `Software\Classes\SystemFileAssociations\image\shell\SimplePicViewer`（整键，含 `command`）；
 - 各扩展名 `OpenWithProgids` 下的 `SimplePicViewer.Image` 值（只删本值，保留其他程序的条目）。
@@ -127,7 +151,8 @@ SimplePicViewer-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 ### 7.3 明确不写的位置
 
 - **不写** `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\*\UserChoice`。
-  Windows 对 `UserChoice` 的 `ProgId` 带哈希保护，第三方程序写入会被系统忽略或重置；默认程序归属交给系统「打开方式 / 默认应用」流程，与 `assoc.rs` 策略一致。脚本里也不提供任何尝试改写 `UserChoice` 的动作。
+  Windows 对 `UserChoice` 的 `ProgId` 带哈希保护，第三方程序写入会被系统忽略或重置；默认程序归属交给系统「默认应用」设置页，与 `assoc.rs` 策略一致。脚本里也不提供任何尝试改写 `UserChoice` 的动作。
+- 安装器只登记 `ProgID` / `Capabilities` / `RegisteredApplications` / 右键项 / `OpenWithProgids`，并设置 `ChangesAssociations=yes` 让 Shell 刷新列表；默认选择由用户在系统设置里完成。
 
 ## 8. 打包前自检
 

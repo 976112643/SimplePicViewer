@@ -9,6 +9,8 @@
 //! - `--shot <dir> [img]` 出运行截图
 //! - `--plugins [探针]` 插件链路自检；`--decode <文件...>` 解码自检（含自带 HEIC/RAW）
 //! - `--assoc-reg <dir.json>` / `--assoc-unreg <dir.json>` 注册表写/清理（供脚本点验）
+//! - `--assoc-dialog` 登记全部图片格式并打开默认应用引导卡片（同时拉起系统「默认应用」设置页）
+//! - `--set-default` 登记全部图片格式并直接打开系统「默认应用」设置页（不开主窗口）
 //! - `--present <fifo|auto|mailbox|fifo-default>` 呈现模式（也可用环境变量 `PICVIEWER_PRESENT`）：
 //!   `fifo`（默认）= Fifo + 帧延迟上限 1；`auto` = AutoNoVsync + 1（无垂直同步，本机 Vulkan 走 Immediate）；
 //!   `mailbox` = Mailbox + 1；`fifo-default` = 垂直同步 + 默认帧延迟（旧默认配置，回退用）
@@ -131,6 +133,8 @@ fn main() -> eframe::Result<()> {
     let mut mem_out: Option<PathBuf> = None;
     let mut mem_files: Vec<PathBuf> = Vec::new();
     let mut present_arg: Option<String> = None;
+    let mut assoc_dialog = false;
+    let mut set_default = false;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -169,6 +173,8 @@ fn main() -> eframe::Result<()> {
             "--tab-once" => {
                 INJECT_TAB.store(true, std::sync::atomic::Ordering::Relaxed);
             }
+            "--assoc-dialog" => assoc_dialog = true,
+            "--set-default" => set_default = true,
             "--tab-hold" => {
                 let ms = args.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(800);
                 *TAB_HOLD_REQ.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -307,6 +313,39 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // 默认应用引导：
+    // - `--set-default`：登记全部图片格式后直接拉起系统「默认应用」设置页，不开主窗口（脚本/快捷方式用）。
+    // - `--assoc-dialog`：登记全部图片格式，主窗口直接停在默认应用引导卡片，并延时拉起系统设置页。
+    // Windows 10/11 的 UserChoice 受系统保护，默认程序只能由用户在系统设置里确认；程序只登记能力，不写 UserChoice。
+    if set_default || assoc_dialog {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let exts = assoc::all_exts();
+        let reg = assoc::register(&exe, &exts);
+        assoc::notify_assoc_changed();
+        let msg = format!(
+            "[assoc] mode={} exe={} exts={} register={} uri={}",
+            if set_default { "set-default" } else { "assoc-dialog" },
+            exe.display(),
+            exts.join(","),
+            match &reg {
+                Ok(()) => "OK".to_string(),
+                Err(e) => format!("ERR {e}"),
+            },
+            assoc::default_apps_uri()
+        );
+        log_line(&msg);
+        println!("{msg}");
+        if set_default {
+            assoc::open_default_apps_settings();
+            return Ok(());
+        }
+        // 主窗口先显示引导卡片，稍后拉起系统「默认应用」设置页
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            crate::assoc::open_default_apps_settings();
+        });
+    }
+
     // 插件链路自检：扫描 → api_version 校验 → 加载 → 调用（可选探针文件），不打 GUI
     if let Some(probe) = plugins_mode {
         let host = plugins::PluginHost::load_all(|_id, d| d);
@@ -350,7 +389,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    let app_args = app::Args { open, bench_out, bench_files, bench2_out, bench2_files, shot_dir, mem_out, mem_files };
+    let app_args = app::Args { open, bench_out, bench_files, bench2_out, bench2_files, shot_dir, mem_out, mem_files, assoc_prompt: assoc_dialog };
 
     // 内存自检：在 eframe 之前先记一个点（此时只有进程本体 + 已加载 DLL）
     if app_args.mem_out.is_some() {
