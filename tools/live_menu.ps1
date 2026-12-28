@@ -1,7 +1,7 @@
 param(
-    [string]$Exe = 'E:\0Projects\picviewer\_target\release\SimplePicViewer.exe',
+    [string]$Exe = 'E:\0Projects\rust_projects\picviewer\_target\release\SimplePicViewer.exe',
     [string]$Img = '',
-    [string]$Out = 'E:\0Projects\picviewer\shots6\shot.png',
+    [string]$Out = 'E:\0Projects\rust_projects\picviewer\shots6\shot.png',
     [string]$Steps = '',
     [switch]$FullScreen,
     [int]$X = 20,

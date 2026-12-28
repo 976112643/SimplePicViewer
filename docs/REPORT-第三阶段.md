@@ -10,7 +10,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 可执行文件 | `E:\0Projects\picviewer\dist\SimplePicViewer.exe` |
+| 可执行文件 | `E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe` |
 | 体积 | 13,043,200 字节（≈12.44 MiB） |
 | SHA-256 | `749AC73D5CEE37E672F304CB015908744B923E9924046E69FA17B9245EC280D5` |
 | 公网下载 | https://aka.doubaocdn.com/s/GgZfi9CCfA |
@@ -130,7 +130,7 @@
 | 调整大小… | 弹出改尺寸对话框（3840×1200、锁定宽高比勾选、Lanczos3、另存为…）（t22） |
 | 另存为… | 弹出另存为对话框（JPG、质量 90、目录 demo、`01_山谷_copy.jpg`、未编辑时 3840×1200）（t23） |
 | 复制图片 | 剪贴板含 `DeviceIndependentBitmap`，DIB 头 40 字节 / 960×640 / 24bpp / BI_RGB（1,843,240 B），另合成 System.Drawing.Bitmap 960×640；界面 toast「已复制图片到剪贴板」 |
-| 复制文件路径 | 剪贴板文本 = `E:\0Projects\picviewer\testdata\alpha\透明圆环.png`；toast「已复制文件路径」 |
+| 复制文件路径 | 剪贴板文本 = `E:\0Projects\rust_projects\picviewer\testdata\alpha\透明圆环.png`；toast「已复制文件路径」 |
 | 在资源管理器中显示 | 新开资源管理器窗口定位到目标目录，`SelectedItems` = 该文件（SEL=1，FocusedItem=文件） |
 | 删除到回收站 | 先弹确认卡片「删除到回收站 / 「删除测试A.jpg」将移到回收站，需要时可以还原。/ 取消 / 移到回收站」（t26）；确认后文件从 `_deltest` 消失，回收站出现 `删除测试A.jpg`（`E:\$RECYCLE.BIN\…\$RT2NZBY.jpg`），界面自动切到 删除测试B.jpg（1/2）并 toast「已移到回收站：删除测试A.jpg」（t27）；测试后已还原该文件 |
 | 全屏 / 退出全屏 | 全屏后窗口 1920×1080 于 (0,0)（t24）；再次右键点「退出全屏」→ 恢复 1400×900 于 (20,130) |
@@ -197,8 +197,8 @@ python assets\make_icon.py
 
 # 构建（先杀掉正在运行的实例）
 Get-Process -Name 'SimplePicViewer' -ErrorAction SilentlyContinue | Stop-Process -Force
-Set-Location E:\0Projects\picviewer
-$env:CARGO_TARGET_DIR='E:\0Projects\picviewer\_target'
+Set-Location E:\0Projects\rust_projects\picviewer
+$env:CARGO_TARGET_DIR='E:\0Projects\rust_projects\picviewer\_target'
 cargo build --release
 
 # 对比度审计 / 安装脚本自检

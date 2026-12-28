@@ -10,7 +10,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 可执行文件 | `E:\0Projects\picviewer\dist\SimplePicViewer.exe` |
+| 可执行文件 | `E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe` |
 | 体积 | 12,604,416 字节（≈12.02 MiB） |
 | SHA-256 | `2BCE5FBD397F907C47463ED16984B4072532968C3C45D99F17AA99D1292BA351` |
 | 公网下载 | https://aka.doubaocdn.com/s/O9cHXy1r5z |
@@ -190,8 +190,8 @@ DECODE SUMMARY files=8 err=0
 ```powershell
 # 构建（先杀掉正在运行的实例，否则 exe 被占用会报 LNK1104）
 Get-Process -Name 'SimplePicViewer' -ErrorAction SilentlyContinue | Stop-Process -Force
-Set-Location E:\0Projects\picviewer
-$env:CARGO_TARGET_DIR='E:\0Projects\picviewer\_target'
+Set-Location E:\0Projects\rust_projects\picviewer
+$env:CARGO_TARGET_DIR='E:\0Projects\rust_projects\picviewer\_target'
 cargo build --release
 
 # 解码自检（HEIC / RAW / 位图）

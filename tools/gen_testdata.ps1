@@ -1,6 +1,6 @@
 # 生成第一阶段的实测/截图用测试图（自建目录内，不触碰用户既有项目文件）。
 Add-Type -AssemblyName System.Drawing
-$out = 'E:\0Projects\picviewer\testdata'
+$out = 'E:\0Projects\rust_projects\picviewer\testdata'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 function Save-Jpeg($bmp, $path, $quality) {

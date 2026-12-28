@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-root = Path(r"E:\0Projects\picviewer")
+root = Path(r"E:\0Projects\rust_projects\picviewer")
 out = root / "testdata" / "alpha"
 out.mkdir(parents=True, exist_ok=True)
 

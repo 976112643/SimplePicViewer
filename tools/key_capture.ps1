@@ -1,5 +1,5 @@
 param(
-    [string]$Out = 'E:\0Projects\picviewer\shots5\shot.png',
+    [string]$Out = 'E:\0Projects\rust_projects\picviewer\shots5\shot.png',
     [ValidateSet('tab', 'space', 'esc', 'num0', 'num1', 'left', 'right')]
     [string[]]$Send = @(),
     [int]$WaitMs = 1200

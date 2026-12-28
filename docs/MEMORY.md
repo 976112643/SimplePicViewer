@@ -150,8 +150,8 @@
 .\dist\SimplePicViewer.exe --mem bench\mem_usage_empty.json
 
 # 外部采样（同真机测法）；不带参数 = 空窗口
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\mem_probe.ps1 -Exe "E:\0Projects\picviewer\dist\SimplePicViewer.exe" -WaitSec 5.5
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\mem_probe.ps1 -Exe "E:\0Projects\picviewer\dist\SimplePicViewer.exe" -AppArgs "E:\0Projects\picviewer\bench\mem\huge_10000x10000.jpg" -WaitSec 6
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\mem_probe.ps1 -Exe "E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe" -WaitSec 5.5
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\mem_probe.ps1 -Exe "E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe" -AppArgs "E:\0Projects\rust_projects\picviewer\bench\mem\huge_10000x10000.jpg" -WaitSec 6
 
 # 切图回落（样本在 bench\mem\，纯 ASCII 文件名便于命令行传参）
 .\dist\SimplePicViewer.exe --mem bench\mem_switch.json bench\mem\small_3840x1200.jpg bench\mem\big_8000x8000.jpg bench\mem\huge_10000x10000.jpg bench\mem\png_1920x1200.png bench\mem\small_3840x1200.jpg

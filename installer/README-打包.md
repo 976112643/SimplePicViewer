@@ -3,7 +3,7 @@
 ## 1. 目录结构
 
 ```
-E:\0Projects\picviewer\
+E:\0Projects\rust_projects\picviewer\
 ├── _target\release\
 │   └── SimplePicViewer.exe          # 主程序（cargo build --release 产物；单文件，无 DLL、无 VC 运行库依赖）
 ├── dist\
@@ -36,7 +36,7 @@ E:\0Projects\picviewer\
 
 ## 3. 一条命令出包
 
-先确认主程序已构建出 `_target\release\SimplePicViewer.exe`，然后在项目根目录 `E:\0Projects\picviewer` 下：
+先确认主程序已构建出 `_target\release\SimplePicViewer.exe`，然后在项目根目录 `E:\0Projects\rust_projects\picviewer` 下：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1
@@ -65,7 +65,7 @@ Inno Setup 6 官网：https://jrsoftware.org/isdl.php （需用户自行安装�
 编译成功后，安装包位于：
 
 ```
-E:\0Projects\picviewer\installer\out\SimplePicViewer-Setup-0.1.0.exe
+E:\0Projects\rust_projects\picviewer\installer\out\SimplePicViewer-Setup-0.1.0.exe
 ```
 
 安装形态：**per-user**，免管理员；注册表全部写 `HKCU`，不写 `HKLM`。

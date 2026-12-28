@@ -10,7 +10,7 @@ public class X {
 "@
 Get-Process -Name 'SimplePicViewer' -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 500
-$p = Start-Process -FilePath 'E:\0Projects\picviewer\_target\release\SimplePicViewer.exe' -ArgumentList '"E:\0Projects\picviewer\demo\05_蓝光.jpg"' -PassThru
+$p = Start-Process -FilePath 'E:\0Projects\rust_projects\picviewer\_target\release\SimplePicViewer.exe' -ArgumentList '"E:\0Projects\rust_projects\picviewer\demo\05_蓝光.jpg"' -PassThru
 Start-Sleep -Seconds 4
 $h=[IntPtr]$p.MainWindowHandle
 [void][X]::SetWindowPos($h,[IntPtr]::Zero,250,60,1400,880,0x0040)

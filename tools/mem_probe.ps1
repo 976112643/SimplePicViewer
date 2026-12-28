@@ -1,5 +1,5 @@
 param(
-  [string]$Exe = 'E:\0Projects\picviewer\dist\SimplePicViewer.exe',
+  [string]$Exe = 'E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe',
   [string[]]$AppArgs = @(),
   [double]$WaitSec = 5.5,
   [switch]$KeepOpen

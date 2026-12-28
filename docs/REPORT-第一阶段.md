@@ -1,6 +1,6 @@
 # ImageLens（自用图片查看器）第一阶段交付报告
 
-生成时间：2026-12-27　工程目录：`E:\0Projects\picviewer`
+生成时间：2026-12-27　工程目录：`E:\0Projects\rust_projects\picviewer`
 技术栈：纯 Rust · eframe/egui 0.29.1 + egui-wgpu 0.29.1（wgpu 22.1.0）· Windows Imaging Component(WIC) 解码 · 大图 tile(512)+mipmap 级联
 
 ---
@@ -9,7 +9,7 @@
 
 | 内容 | 位置 / 链接 |
 | --- | --- |
-| 可双击运行的 exe（9,674,752 B ≈ 9.23 MB） | `E:\0Projects\picviewer\dist\ImageLens-0.1.0-win64.exe` |
+| 可双击运行的 exe（9,674,752 B ≈ 9.23 MB） | `E:\0Projects\rust_projects\picviewer\dist\ImageLens-0.1.0-win64.exe` |
 | exe 下载链接（公网，手机可点） | https://aka.doubaocdn.com/s/THRf9RtJKv |
 | 运行截图 1 / 深色看图页 | https://aka.doubaocdn.com/s/okMQlUhXZV |
 | 运行截图 2 / 浅色看图页 | https://aka.doubaocdn.com/s/0AGhO5uMoQ |
@@ -17,7 +17,7 @@
 | 运行截图 4 / 设置页·文件关联 | https://aka.doubaocdn.com/s/BUdTo8stc2 |
 | 实测原始数据 | `dist\bench.json`、`dist\bench-trace.txt` |
 | 界面规范（实现依据） | `dist\UI_LAYOUT.md`（源：`docs\UI_LAYOUT.md`） |
-| 完整源码 / git 仓库 | `E:\0Projects\picviewer`（`src\*.rs`、`crates\plugin_api`、`tools\gen_testdata.ps1`） |
+| 完整源码 / git 仓库 | `E:\0Projects\rust_projects\picviewer`（`src\*.rs`、`crates\plugin_api`、`tools\gen_testdata.ps1`） |
 
 截图均为程序自身渲染帧回读（`--shot` 模式，非合成图），窗口内尺寸 1400×868。
 
@@ -102,7 +102,7 @@
 3. **依赖固定 eframe/egui 0.29.1 + wgpu 22.1.0 + windows 0.58**：最初按 0.38 写的代码在 0.38 上有 60+ 处根本性 API 断裂（`App::ui` 取代 `update`、`TopBottomPanel`/`Screenshot`/`CornerRadius` 等），无法凭记忆可靠适配；0.29 是稳定可用集，本阶段优先保证「能跑、能测、数据真实」。后续要升版本需整体迁移，届时单独排期。
 4. **工具条位置取「紧贴图片下沿 + 触底回落」**：既满足「不贴窗口最底、跟着图片走」，又保证图片铺满窗口时不压住状态行。
 5. **两套测试素材**：`testdata\`（合成 64MP/100MP 图，做性能）、`demo\`（系统自带真实照片，做截图与真实图验证）；全部在自建目录内，未改动你既有项目文件。
-6. **编译输出指向 `E:\0Projects\picviewer\_target`**：C 盘只剩约 1.5 GB，不能放默认 target。
+6. **编译输出指向 `E:\0Projects\rust_projects\picviewer\_target`**：C 盘只剩约 1.5 GB，不能放默认 target。
 7. **实测脚本加 8 秒看门狗**：无人值守时最怕测一半挂住，卡住就落盘已有数据并退出，并写 `bench-trace.txt` 便于回溯。
 
 ---
@@ -110,7 +110,7 @@
 ## 7. 工程结构（便于你后续接手）
 
 ```
-E:\0Projects\picviewer
+E:\0Projects\rust_projects\picviewer
 ├─ Cargo.toml            # workspace + release profile(lto=fat, cgu=1, strip)
 ├─ crates\plugin_api\    # 插件 ABI v1（KIND_DECODER/EXPORTER/TOOL，已编译）
 ├─ src\main.rs           # 入口、--bench/--shot/裸文件路径、无边框窗口选项
