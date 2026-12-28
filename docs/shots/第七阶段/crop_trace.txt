@@ -1,0 +1,11 @@
+
+START rect=(20,130)-(1420,1030) 1400x900 pid=58112
+STEP 1 [l:721:856] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 2 [wait:600] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\crop_01_enter.png
+STEP 3 [shot:crop_01_enter] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 4 [l:925:861] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 5 [wait:600] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\crop_02_cancelled.png
+STEP 6 [shot:crop_02_cancelled] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\crop_02_cancelled.png window=1400x900 at (20,130)

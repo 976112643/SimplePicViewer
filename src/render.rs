@@ -453,11 +453,62 @@ impl Camera {
 pub struct FrameBuild {
     pub verts: Vec<Vertex>,
     pub draws: Vec<DrawCmd>,
-    pub visible: Vec<TileKey>,
+    /// 实际用于绘制顶点的瓦片级别
     pub level: u32,
+    /// 按当前缩放与画布尺寸应显示的目标级别
+    pub target_level: u32,
+    /// 目标级别下覆盖视口、需要加载的瓦片
+    pub wanted: Vec<TileKey>,
     pub tiles_needed: usize,
 }
 
+/// 选级：让 1 瓦片 texel ≈ 1 屏幕像素（宁可略清晰）
+fn best_level(doc: &Doc, cam: &Camera, ppp: f32) -> u32 {
+    let target = 1.0 / (cam.zoom * ppp).max(1e-6);
+    let mut level = 0u32;
+    while (1u32 << level) < target as u32 && level + 1 < doc.levels() {
+        level += 1;
+    }
+    level
+}
+
+/// 画布内可见的图像区域在当前级别下覆盖到的瓦片。
+fn visible_keys(doc: &Doc, cam: &Camera, canvas_size: [f32; 2], level: u32) -> Vec<TileKey> {
+    let inv = 1.0 / cam.zoom.max(1e-6);
+    let x0 = ((-cam.offset[0]) * inv).max(0.0);
+    let y0 = ((-cam.offset[1]) * inv).max(0.0);
+    let x1 = ((canvas_size[0] - cam.offset[0]) * inv).min(doc.width as f32);
+    let y1 = ((canvas_size[1] - cam.offset[1]) * inv).min(doc.height as f32);
+    if x1 <= x0 || y1 <= y0 {
+        return Vec::new();
+    }
+    let (lw, lh) = doc.dims_at(level);
+    if lw == 0 || lh == 0 {
+        return Vec::new();
+    }
+    let f = (1u32 << level) as f32;
+    let tw_tiles = lw.div_ceil(TILE);
+    let th_tiles = lh.div_ceil(TILE);
+    let tx0 = ((x0 / f / TILE as f32).floor().max(0.0) as u32).min(tw_tiles.saturating_sub(1));
+    let ty0 = ((y0 / f / TILE as f32).floor().max(0.0) as u32).min(th_tiles.saturating_sub(1));
+    let tx1 = (((x1 / f) as u32) / TILE).min(tw_tiles.saturating_sub(1));
+    let ty1 = (((y1 / f) as u32) / TILE).min(th_tiles.saturating_sub(1));
+    let mut keys = Vec::new();
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let dx = tx * TILE;
+            let dy = ty * TILE;
+            if dx >= lw || dy >= lh {
+                continue;
+            }
+            keys.push(TileKey { level, tx, ty });
+        }
+    }
+    keys
+}
+
+/// `hold_level`：目标级别瓦片尚未全部就绪时，若给出旧级别（且仍有效）则先用旧级别瓦片顶着画，
+/// 避免窗口缩放 / 最大化 / 全屏切换时级别切换瞬间整片空白。
 pub fn build_frame(
     doc: &Doc,
     cam: &Camera,
@@ -465,77 +516,58 @@ pub fn build_frame(
     ppp: f32,
     pool: &mut TilePool,
     frame: u64,
+    hold_level: Option<u32>,
 ) -> FrameBuild {
-    // 选级：让 1 瓦片 texel ≈ 1 屏幕像素（宁可略清晰）
-    let target = 1.0 / (cam.zoom * ppp).max(1e-6);
-    let mut level = 0u32;
-    while (1u32 << level) < target as u32 && level + 1 < doc.levels() {
-        level += 1;
-    }
-
-    let (lw, lh) = doc.dims_at(level);
-    let scale = cam.zoom * ppp;
-    let f = (1u32 << level) as f32;
-    let _ = scale;
-
-    // 画布内可见的图像区域（全分辨率坐标）
-    let inv = 1.0 / cam.zoom.max(1e-6);
-    let x0 = ((-cam.offset[0]) * inv).max(0.0);
-    let y0 = ((-cam.offset[1]) * inv).max(0.0);
-    let x1 = ((canvas_size[0] - cam.offset[0]) * inv).min(doc.width as f32);
-    let y1 = ((canvas_size[1] - cam.offset[1]) * inv).min(doc.height as f32);
-
-    let mut verts = Vec::new();
-    let mut draws = Vec::new();
-    let mut visible = Vec::new();
-
-    if x1 <= x0 || y1 <= y0 {
-        return FrameBuild { verts, draws, visible, level, tiles_needed: 0 };
-    }
-
-    let tw_tiles = lw.div_ceil(TILE);
-    let th_tiles = lh.div_ceil(TILE);
-
-    let tx0 = ((x0 / f / TILE as f32).floor().max(0.0) as u32).min(tw_tiles.saturating_sub(1));
-    let ty0 = ((y0 / f / TILE as f32).floor().max(0.0) as u32).min(th_tiles.saturating_sub(1));
-    let tx1 = (((x1 / f) as u32) / TILE).min(tw_tiles.saturating_sub(1));
-    let ty1 = (((y1 / f) as u32) / TILE).min(th_tiles.saturating_sub(1));
-
-    for ty in ty0..=ty1 {
-        for tx in tx0..=tx1 {
-            let key = TileKey { level, tx, ty };
-            let dx = tx * TILE;
-            let dy = ty * TILE;
-            if dx >= lw || dy >= lh {
-                continue;
+    let target_level = best_level(doc, cam, ppp);
+    let mut level = target_level;
+    if let Some(h) = hold_level {
+        if h != target_level && h < doc.levels() {
+            let tk = visible_keys(doc, cam, canvas_size, target_level);
+            if tk.iter().any(|k| !pool.contains(k)) {
+                level = h;
             }
-            visible.push(key);
-            let Some((tw, th)) = pool.get(&key).map(|t| (t.w, t.h)) else {
-                continue;
-            };
-            pool.touch(&key, frame);
-
-            // 瓦片在画布中的位置（点 → 物理像素，相对画布左上角）
-            let sx = (cam.offset[0] + dx as f32 * f * cam.zoom) * ppp;
-            let sy = (cam.offset[1] + dy as f32 * f * cam.zoom) * ppp;
-            let sw = (tw as f32 * f * cam.zoom) * ppp;
-            let sh = (th as f32 * f * cam.zoom) * ppp;
-            let u1 = tw as f32 / TILE as f32;
-            let v1 = th as f32 / TILE as f32;
-
-            let first = verts.len() as u32;
-            verts.extend_from_slice(&[
-                Vertex { pos: [sx, sy], uv: [0.0, 0.0] },
-                Vertex { pos: [sx + sw, sy], uv: [u1, 0.0] },
-                Vertex { pos: [sx + sw, sy + sh], uv: [u1, v1] },
-                Vertex { pos: [sx, sy], uv: [0.0, 0.0] },
-                Vertex { pos: [sx + sw, sy + sh], uv: [u1, v1] },
-                Vertex { pos: [sx, sy + sh], uv: [0.0, v1] },
-            ]);
-            draws.push(DrawCmd { key, first, count: 6 });
         }
     }
 
-    let needed = visible.len();
-    FrameBuild { verts, draws, visible, level, tiles_needed: needed }
+    let keys = visible_keys(doc, cam, canvas_size, level);
+    let wanted = if level == target_level {
+        keys.clone()
+    } else {
+        visible_keys(doc, cam, canvas_size, target_level)
+    };
+    let tiles_needed = wanted.len();
+    let f = (1u32 << level) as f32;
+
+    let mut verts = Vec::new();
+    let mut draws = Vec::new();
+
+    for key in keys {
+        let dx = key.tx * TILE;
+        let dy = key.ty * TILE;
+        let Some((tw, th)) = pool.get(&key).map(|t| (t.w, t.h)) else {
+            continue;
+        };
+        pool.touch(&key, frame);
+
+        // 瓦片在画布中的位置（点 → 物理像素，相对画布左上角）
+        let sx = (cam.offset[0] + dx as f32 * f * cam.zoom) * ppp;
+        let sy = (cam.offset[1] + dy as f32 * f * cam.zoom) * ppp;
+        let sw = (tw as f32 * f * cam.zoom) * ppp;
+        let sh = (th as f32 * f * cam.zoom) * ppp;
+        let u1 = tw as f32 / TILE as f32;
+        let v1 = th as f32 / TILE as f32;
+
+        let first = verts.len() as u32;
+        verts.extend_from_slice(&[
+            Vertex { pos: [sx, sy], uv: [0.0, 0.0] },
+            Vertex { pos: [sx + sw, sy], uv: [u1, 0.0] },
+            Vertex { pos: [sx + sw, sy + sh], uv: [u1, v1] },
+            Vertex { pos: [sx, sy], uv: [0.0, 0.0] },
+            Vertex { pos: [sx + sw, sy + sh], uv: [u1, v1] },
+            Vertex { pos: [sx, sy + sh], uv: [0.0, v1] },
+        ]);
+        draws.push(DrawCmd { key, first, count: 6 });
+    }
+
+    FrameBuild { verts, draws, level, target_level, wanted, tiles_needed }
 }

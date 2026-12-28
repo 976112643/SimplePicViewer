@@ -1,0 +1,25 @@
+
+START rect=(20,130)-(1420,1030) 1400x900 pid=53096
+STEP 1 [m:1176:16] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 2 [m:500:466] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+  TRACE k=1/20 cursor=(472,146) win=(22,130) delta=(450,16)
+  TRACE k=3/20 cursor=(476,146) win=(26,130) delta=(450,16)
+  TRACE k=6/20 cursor=(484,146) win=(32,130) delta=(452,16)
+  TRACE k=9/20 cursor=(492,146) win=(36,130) delta=(456,16)
+  TRACE k=12/20 cursor=(500,146) win=(47,130) delta=(453,16)
+  TRACE k=15/20 cursor=(507,146) win=(53,130) delta=(454,16)
+  TRACE k=18/20 cursor=(515,146) win=(63,130) delta=(452,16)
+  TRACE k=20/20 cursor=(520,146) win=(65,130) delta=(455,16)
+STEP 3 [d:450:16:520:16:20:10] rect=(70,130)-(1470,1030) 1400x900 zoom=False
+STEP 4 [m:600:16] rect=(70,130)-(1470,1030) 1400x900 zoom=False
+  TRACE k=1/16 cursor=(1468,580) win=(70,130) delta=(1398,450)
+  TRACE k=3/16 cursor=(1467,580) win=(70,130) delta=(1397,450)
+  TRACE k=6/16 cursor=(1464,580) win=(70,130) delta=(1394,450)
+  TRACE k=9/16 cursor=(1463,580) win=(70,130) delta=(1393,450)
+  TRACE k=12/16 cursor=(1460,580) win=(70,130) delta=(1390,450)
+  TRACE k=15/16 cursor=(1458,580) win=(70,130) delta=(1388,450)
+  TRACE k=16/16 cursor=(1458,580) win=(70,130) delta=(1388,450)
+STEP 5 [d:1398:450:1378:450:16:12] rect=(70,130)-(1460,1030) 1390x900 zoom=False
+STEP 6 [dbl:600:16] rect=(-8,-8)-(1928,1048) 1936x1056 zoom=True
+STEP 7 [dbl:600:16] rect=(70,130)-(1460,1030) 1390x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\native_after_drag.png window=1390x900 at (70,130)

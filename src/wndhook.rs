@@ -12,11 +12,22 @@
 
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::io::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
 
 const WM_NCHITTEST: u32 = 0x0084;
 const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
 const WM_SYSCOMMAND: u32 = 0x0112;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOVING: u32 = 0x0216;
+const WM_ENTERSIZEMOVE: u32 = 0x0231;
+const WM_EXITSIZEMOVE: u32 = 0x0232;
+const SC_MOVE: usize = 0xF010;
+const SC_SIZE: usize = 0xF000;
 const SC_MAXIMIZE: usize = 0xF030;
 const SC_RESTORE: usize = 0xF120;
 const GWLP_WNDPROC: i32 = -4;
@@ -61,6 +72,111 @@ unsafe extern "system" {
     fn GetDoubleClickTime() -> u32;
     fn GetSystemMetrics(index: i32) -> i32;
     fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn GetMessageTime() -> i32;
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetTickCount64() -> u64;
+}
+
+/// 原生命中测试 / 系统移动缩放的调试日志（仅环境变量 `PICVIEWER_WND_LOG=<文件>` 时开启，默认零开销）。
+static WND_LOG: std::sync::Mutex<Option<std::io::BufWriter<std::fs::File>>> =
+    std::sync::Mutex::new(None);
+
+fn wnd_log_enabled() -> bool {
+    WND_LOG.lock().map(|g| g.is_some()).unwrap_or(false)
+}
+
+fn wlog(s: &str) {
+    if let Ok(mut g) = WND_LOG.lock() {
+        if let Some(f) = g.as_mut() {
+            let _ = writeln!(f, "{s}");
+            let _ = f.flush();
+        }
+    }
+}
+
+fn ht_name(v: isize) -> &'static str {
+    match v {
+        HTCLIENT => "HTCLIENT",
+        HTCAPTION => "HTCAPTION",
+        HTLEFT => "HTLEFT",
+        HTRIGHT => "HTRIGHT",
+        HTTOP => "HTTOP",
+        HTTOPLEFT => "HTTOPLEFT",
+        HTTOPRIGHT => "HTTOPRIGHT",
+        HTBOTTOM => "HTBOTTOM",
+        HTBOTTOMLEFT => "HTBOTTOMLEFT",
+        HTBOTTOMRIGHT => "HTBOTTOMRIGHT",
+        _ => "OTHER",
+    }
+}
+
+fn sc_name(cmd: usize) -> &'static str {
+    match cmd {
+        SC_SIZE => "SC_SIZE 系统缩放",
+        SC_MOVE => "SC_MOVE 系统移动",
+        0xF020 => "SC_MINIMIZE 最小化",
+        SC_MAXIMIZE => "SC_MAXIMIZE 最大化",
+        SC_RESTORE => "SC_RESTORE 还原",
+        0xF060 => "SC_CLOSE 关闭",
+        _ => "其他系统命令",
+    }
+}
+
+// ---- 输入消息排队延迟采样（`PICVIEWER_LATENCY_LOG` 实验用） ----
+// 在 WndProc 收到鼠标消息时用 `GetMessageTime()` 取系统记录的生成时刻，与当前 tick 差值即该消息在队列里
+// 等待被处理的时间。FIFO 呈现排队时事件循环被 Present 阻塞更长，延迟会明显抬高；低延迟呈现则接近 0。
+static MSG_N: AtomicU64 = AtomicU64::new(0);
+static MSG_SUM_US: AtomicU64 = AtomicU64::new(0);
+static MSG_MAX_US: AtomicU64 = AtomicU64::new(0);
+static MSG_BUCKETS: [AtomicU64; 6] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
+fn note_msg_latency() {
+    let now_ms = unsafe { GetTickCount64() } as u32;
+    let msg_ms = unsafe { GetMessageTime() } as u32;
+    let d_ms = now_ms.wrapping_sub(msg_ms);
+    if d_ms > 2000 {
+        return; // 非排队消息（或计数器异常）不计入
+    }
+    let us = d_ms as u64 * 1000;
+    MSG_N.fetch_add(1, Ordering::Relaxed);
+    MSG_SUM_US.fetch_add(us, Ordering::Relaxed);
+    MSG_MAX_US.fetch_max(us, Ordering::Relaxed);
+    let b = if d_ms <= 2 {
+        0
+    } else if d_ms <= 5 {
+        1
+    } else if d_ms <= 10 {
+        2
+    } else if d_ms <= 16 {
+        3
+    } else if d_ms <= 33 {
+        4
+    } else {
+        5
+    };
+    MSG_BUCKETS[b].fetch_add(1, Ordering::Relaxed);
+}
+
+/// 取走上一统计窗口内的鼠标消息排队延迟统计（n, avg_ms, max_ms, 6 档计数并清零）。
+pub fn take_msg_latency() -> (u64, f64, f64, [u64; 6]) {
+    let n = MSG_N.swap(0, Ordering::Relaxed);
+    let sum = MSG_SUM_US.swap(0, Ordering::Relaxed);
+    let max = MSG_MAX_US.swap(0, Ordering::Relaxed);
+    let mut buckets = [0u64; 6];
+    for i in 0..6 {
+        buckets[i] = MSG_BUCKETS[i].swap(0, Ordering::Relaxed);
+    }
+    let avg_ms = if n > 0 { (sum as f64 / n as f64) / 1000.0 } else { 0.0 };
+    (n, avg_ms, (max as f64) / 1000.0, buckets)
 }
 
 /// 上一次标题栏按下的 (时刻, 屏幕坐标)：用于识别标题栏双击最大化 / 还原
@@ -109,6 +225,15 @@ pub fn install(window: isize) -> bool {
     }
     OLD_WNDPROC.store(old, Ordering::Relaxed);
     crate::log_line(&format!("[wndhook] installed hwnd=0x{window:X}"));
+    if let Ok(p) = std::env::var("PICVIEWER_WND_LOG") {
+        if !p.is_empty() {
+            if let Ok(f) = std::fs::File::create(&p) {
+                *WND_LOG.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(std::io::BufWriter::new(f));
+                wlog("# wndhook NCHITTEST / native move log");
+            }
+        }
+    }
     true
 }
 
@@ -201,11 +326,42 @@ unsafe extern "system" fn subclass_proc(
     wparam: usize,
     lparam: isize,
 ) -> isize {
+    if wnd_log_enabled() && hwnd == HWND.load(Ordering::Relaxed) && ENABLED.load(Ordering::Relaxed)
+    {
+        match msg {
+            WM_SYSCOMMAND => {
+                let cmd = wparam & 0xFFF0;
+                wlog(&format!(
+                    "SYSCOMMAND 0x{cmd:X} ({})",
+                    sc_name(cmd)
+                ));
+            }
+            WM_NCLBUTTONDBLCLK if wparam == HTCAPTION as usize => {
+                wlog("NCLBUTTONDBLCLK HTCAPTION -> 系统最大化/还原");
+            }
+            _ => {}
+        }
+    }
     if msg == WM_NCHITTEST
         && ENABLED.load(Ordering::Relaxed)
         && hwnd == HWND.load(Ordering::Relaxed)
     {
         if let Some(v) = hit_test(hwnd, lparam) {
+            if wnd_log_enabled() {
+                let (sx, sy) = screen_xy(lparam);
+                let mut pt = Point { x: sx, y: sy };
+                unsafe {
+                    ScreenToClient(hwnd, &mut pt);
+                }
+                wlog(&format!(
+                    "NCHITTEST client=({},{}) -> {} title_h={} drag_right={}",
+                    pt.x,
+                    pt.y,
+                    ht_name(v),
+                    TITLE_H_PX.load(Ordering::Relaxed),
+                    DRAG_RIGHT_PX.load(Ordering::Relaxed)
+                ));
+            }
             return v;
         }
     }
@@ -233,6 +389,13 @@ unsafe extern "system" fn subclass_proc(
             *last = if is_dbl { None } else { Some((now, sx, sy)) };
             is_dbl
         };
+        if wnd_log_enabled() {
+            wlog(&format!(
+                "NCLBUTTONDOWN HTCAPTION screen=({sx},{sy}) dbl={} -> {}",
+                is_dbl as u8,
+                if is_dbl { "SC_MAXIMIZE/SC_RESTORE" } else { "交给系统移动循环" }
+            ));
+        }
         if is_dbl {
             let cmd = if unsafe { IsZoomed(hwnd) } != 0 { SC_RESTORE } else { SC_MAXIMIZE };
             unsafe {
@@ -240,6 +403,34 @@ unsafe extern "system" fn subclass_proc(
             }
             return 0;
         }
+    }
+    if wnd_log_enabled() {
+        match msg {
+            WM_ENTERSIZEMOVE => {
+                // WM_ENTERSIZEMOVE 的 wParam 系统保留为 0；具体命令看前面的 WM_SYSCOMMAND
+                wlog("ENTERSIZEMOVE (系统移动/缩放模态循环)");
+            }
+            WM_MOVING => {
+                let rc = lparam as *const Rect;
+                if !rc.is_null() {
+                    let r = unsafe { &*rc };
+                    wlog(&format!(
+                        "MOVING rect=({},{})-({},{}) {}x{}",
+                        r.left,
+                        r.top,
+                        r.right,
+                        r.bottom,
+                        r.right - r.left,
+                        r.bottom - r.top
+                    ));
+                }
+            }
+            WM_EXITSIZEMOVE => wlog("EXITSIZEMOVE"),
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL => note_msg_latency(),
+            _ => {}
+        }
+    } else if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL) {
+        note_msg_latency();
     }
     let old = OLD_WNDPROC.load(Ordering::Relaxed);
     if old == 0 {

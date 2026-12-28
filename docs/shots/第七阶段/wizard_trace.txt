@@ -1,0 +1,27 @@
+
+START rect=(20,130)-(1420,1030) 1400x900 pid=18644
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\wizard_01_open.png
+STEP 1 [shot:wizard_01_open] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 2 [l:300:650] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 3 [wait:400] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\wizard_02_after_mask.png
+STEP 4 [shot:wizard_02_after_mask] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 5 [k:0x1B] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 6 [wait:400] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\wizard_03_after_esc.png
+STEP 7 [shot:wizard_03_after_esc] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+  TRACE k=1/10 cursor=(325,780) win=(20,130) delta=(305,650)
+  TRACE k=2/10 cursor=(330,780) win=(20,130) delta=(310,650)
+  TRACE k=4/10 cursor=(341,780) win=(20,130) delta=(321,650)
+  TRACE k=6/10 cursor=(352,780) win=(20,130) delta=(332,650)
+  TRACE k=8/10 cursor=(363,780) win=(20,130) delta=(343,650)
+  TRACE k=10/10 cursor=(374,780) win=(20,130) delta=(354,650)
+STEP 8 [d:300:650:360:650:10:15] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 9 [wait:400] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\wizard_04_after_drag.png
+STEP 10 [shot:wizard_04_after_drag] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 11 [l:805:525] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 12 [wait:700] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\wizard_05_skipped.png
+STEP 13 [shot:wizard_05_skipped] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\wizard_05_skipped.png window=1400x900 at (20,130)

@@ -1,0 +1,25 @@
+
+START rect=(20,130)-(1420,1030) 1400x900 pid=52068
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\layout_01_before.png
+STEP 1 [shot:layout_01_before] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+  TRACE k=1/20 cursor=(1413,580) win=(20,130) delta=(1393,450)
+  TRACE k=3/20 cursor=(1402,580) win=(20,130) delta=(1382,450)
+  TRACE k=6/20 cursor=(1387,580) win=(20,130) delta=(1367,450)
+  TRACE k=9/20 cursor=(1371,580) win=(20,130) delta=(1351,450)
+  TRACE k=12/20 cursor=(1355,580) win=(20,130) delta=(1335,450)
+  TRACE k=15/20 cursor=(1340,580) win=(20,130) delta=(1320,450)
+  TRACE k=18/20 cursor=(1323,580) win=(20,130) delta=(1303,450)
+  TRACE k=20/20 cursor=(1312,580) win=(20,130) delta=(1292,450)
+STEP 2 [d:1398:450:1280:450:20:12] rect=(20,130)-(1314,1030) 1294x900 zoom=False
+STEP 3 [wait:400] rect=(20,130)-(1314,1030) 1294x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\layout_02_shrunk.png
+STEP 4 [shot:layout_02_shrunk] rect=(20,130)-(1314,1030) 1294x900 zoom=False
+STEP 5 [dbl:200:16] rect=(-8,-8)-(1928,1048) 1936x1056 zoom=True
+STEP 6 [wait:500] rect=(-8,-8)-(1928,1048) 1936x1056 zoom=True
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\layout_03_max.png
+STEP 7 [shot:layout_03_max] rect=(-8,-8)-(1928,1048) 1936x1056 zoom=True
+STEP 8 [dbl:200:16] rect=(20,130)-(1314,1030) 1294x900 zoom=False
+STEP 9 [wait:500] rect=(20,130)-(1314,1030) 1294x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\layout_04_restored.png
+STEP 10 [shot:layout_04_restored] rect=(20,130)-(1314,1030) 1294x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\layout_04_restored.png window=1294x900 at (20,130)

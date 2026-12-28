@@ -1,0 +1,30 @@
+
+START rect=(20,130)-(1420,1030) 1400x900 pid=18072
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\fs_01_before.png
+STEP 1 [shot:fs_01_before] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 2 [l:1222:16] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 3 [wait:600] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\fs_02_full.png
+STEP 4 [shot:fs_02_full] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 5 [k:0x27] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 6 [wait:500] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\fs_03_next.png
+STEP 7 [shot:fs_03_next] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 8 [m:960:540] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 9 [w:120] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 10 [wait:500] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\fs_04_zoom.png
+STEP 11 [shot:fs_04_zoom] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 12 [r:960:540] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 13 [wait:400] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\fs_05_menu.png
+STEP 14 [shot:fs_05_menu] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 15 [k:0x1B] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 16 [wait:300] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\fs_06_menu_closed.png
+STEP 17 [shot:fs_06_menu_closed] rect=(0,0)-(1920,1080) 1920x1080 zoom=False
+STEP 18 [k:0x1B] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 19 [wait:600] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\fs_07_after_esc.png
+STEP 20 [shot:fs_07_after_esc] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\fs_07_after_esc.png window=1400x900 at (20,130)

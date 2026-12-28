@@ -1,0 +1,21 @@
+
+START rect=(20,130)-(1420,1030) 1400x900 pid=44360
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_01_before.png
+STEP 1 [shot:del_01_before] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 2 [k:0x2E] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 3 [wait:400] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_02_confirm.png
+STEP 4 [shot:del_02_confirm] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 5 [l:300:200] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 6 [wait:300] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_03_after_mask.png
+STEP 7 [shot:del_03_after_mask] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 8 [k:0x1B] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 9 [wait:300] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_04_after_esc.png
+STEP 10 [shot:del_04_after_esc] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 11 [l:852:487] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 12 [wait:700] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_05_next.png
+STEP 13 [shot:del_05_next] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_05_next.png window=1400x900 at (20,130)

@@ -1,0 +1,19 @@
+
+START rect=(20,130)-(1420,1030) 1400x900 pid=58096
+STEP 1 [r:700:450] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 2 [wait:450] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_menu_no_dialog.png
+STEP 3 [shot:del_menu_no_dialog] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 4 [k:0x2E] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 5 [wait:350] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_menu_after_del.png
+STEP 6 [shot:del_menu_after_del] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 7 [k:0x1B] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 8 [wait:350] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 9 [l:1176:16] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 10 [wait:450] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 11 [k:0x2E] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+STEP 12 [wait:350] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_settings_no_dialog.png
+STEP 13 [shot:del_settings_no_dialog] rect=(20,130)-(1420,1030) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第七阶段\del_settings_no_dialog.png window=1400x900 at (20,130)

@@ -1,0 +1,56 @@
+# wndhook NCHITTEST / native move log
+NCHITTEST client=(612,611) -> HTCLIENT title_h=32 drag_right=1150
+NCHITTEST client=(612,611) -> HTCLIENT title_h=32 drag_right=1150
+NCHITTEST client=(748,637) -> HTCLIENT title_h=32 drag_right=1150
+NCHITTEST client=(1176,16) -> HTCLIENT title_h=32 drag_right=1150
+NCHITTEST client=(500,466) -> HTCLIENT title_h=32 drag_right=1150
+NCHITTEST client=(450,16) -> HTCAPTION title_h=32 drag_right=1150
+NCHITTEST client=(450,16) -> HTCAPTION title_h=32 drag_right=1150
+NCLBUTTONDOWN HTCAPTION screen=(470,146) dbl=0 -> 交给系统移动循环
+SYSCOMMAND 0xF010 (SC_MOVE 系统移动)
+ENTERSIZEMOVE (系统移动/缩放模态循环)
+MOVING rect=(22,130)-(1422,1030) 1400x900
+MOVING rect=(24,130)-(1424,1030) 1400x900
+MOVING rect=(26,130)-(1426,1030) 1400x900
+MOVING rect=(29,130)-(1429,1030) 1400x900
+MOVING rect=(32,130)-(1432,1030) 1400x900
+MOVING rect=(36,130)-(1436,1030) 1400x900
+MOVING rect=(47,130)-(1447,1030) 1400x900
+MOVING rect=(53,130)-(1453,1030) 1400x900
+MOVING rect=(63,130)-(1463,1030) 1400x900
+MOVING rect=(65,130)-(1465,1030) 1400x900
+MOVING rect=(70,130)-(1470,1030) 1400x900
+EXITSIZEMOVE
+NCHITTEST client=(450,16) -> HTCAPTION title_h=32 drag_right=1150
+NCHITTEST client=(450,16) -> HTCAPTION title_h=32 drag_right=1150
+NCHITTEST client=(600,16) -> HTCAPTION title_h=32 drag_right=1150
+NCHITTEST client=(1398,450) -> HTRIGHT title_h=32 drag_right=1150
+NCHITTEST client=(1398,450) -> HTRIGHT title_h=32 drag_right=1150
+SYSCOMMAND 0xF000 (SC_SIZE 系统缩放)
+ENTERSIZEMOVE (系统移动/缩放模态循环)
+EXITSIZEMOVE
+NCHITTEST client=(1388,450) -> HTRIGHT title_h=32 drag_right=1140
+NCHITTEST client=(600,16) -> HTCAPTION title_h=32 drag_right=1140
+NCHITTEST client=(600,16) -> HTCAPTION title_h=32 drag_right=1140
+NCLBUTTONDOWN HTCAPTION screen=(670,146) dbl=0 -> 交给系统移动循环
+SYSCOMMAND 0xF010 (SC_MOVE 系统移动)
+ENTERSIZEMOVE (系统移动/缩放模态循环)
+EXITSIZEMOVE
+NCHITTEST client=(600,16) -> HTCAPTION title_h=32 drag_right=1140
+NCHITTEST client=(600,16) -> HTCAPTION title_h=32 drag_right=1140
+NCLBUTTONDBLCLK HTCAPTION -> 系统最大化/还原
+SYSCOMMAND 0xF030 (SC_MAXIMIZE 最大化)
+NCHITTEST client=(670,146) -> HTCLIENT title_h=32 drag_right=1670
+NCHITTEST client=(670,146) -> HTCLIENT title_h=32 drag_right=1670
+NCHITTEST client=(670,146) -> HTCLIENT title_h=32 drag_right=1670
+NCHITTEST client=(592,8) -> HTCAPTION title_h=32 drag_right=1670
+NCHITTEST client=(592,8) -> HTCAPTION title_h=32 drag_right=1670
+NCLBUTTONDOWN HTCAPTION screen=(592,8) dbl=0 -> 交给系统移动循环
+SYSCOMMAND 0xF010 (SC_MOVE 系统移动)
+ENTERSIZEMOVE (系统移动/缩放模态循环)
+EXITSIZEMOVE
+NCHITTEST client=(592,8) -> HTCAPTION title_h=32 drag_right=1670
+NCHITTEST client=(592,8) -> HTCAPTION title_h=32 drag_right=1670
+NCHITTEST client=(592,8) -> HTCAPTION title_h=32 drag_right=1670
+NCLBUTTONDBLCLK HTCAPTION -> 系统最大化/还原
+SYSCOMMAND 0xF120 (SC_RESTORE 还原)

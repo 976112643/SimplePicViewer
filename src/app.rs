@@ -622,8 +622,12 @@ pub struct App {
     confirm_delete: Option<PathBuf>,
     /// 是否处于全屏
     fullscreen: bool,
-    /// 进入/退出全屏时的画布尺寸：窗口尺寸真正变化后，按新画布重新适应窗口居中
-    refit_for: Option<[f32; 2]>,
+    /// 是否处于「适应窗口」模式：画布尺寸变化（窗口缩放 / 最大化还原 / 全屏切换）时自动重新 fit 居中
+    fit_mode: bool,
+    /// 缩放窗口期间冻结的瓦片级别（从变化前的级别开始），避免拖动过程中级别切换导致空白
+    resize_level: Option<u32>,
+    /// 上一帧实际绘制的瓦片级别
+    last_level: Option<u32>,
     /// 「跟随系统」时轮询 Windows 应用主题的计时
     theme_tick: Instant,
     /// 标题栏可拖动区右边界（客户区 points，由 `title_bar()` 每帧按实际按钮布局上报给原生命中测试）
@@ -662,6 +666,14 @@ pub struct App {
     /// 帧间隔采样（`PICVIEWER_FRAME_LOG=1` 时写日志，排查拖动/缩放卡顿）
     perf_last: Option<Instant>,
     perf_dts: Vec<f64>,
+    /// 延迟实验采样（`PICVIEWER_LATENCY_LOG=<文件>` 时每 500ms 写一行：帧率、帧间隔、鼠标消息排队延迟）
+    latency_log: Option<std::io::BufWriter<std::fs::File>>,
+    lat_t0: Instant,
+    lat_win_start: Instant,
+    lat_last: Instant,
+    lat_frames: u64,
+    lat_sum_ms: f64,
+    lat_max_ms: f64,
 }
 
 impl App {
@@ -762,7 +774,9 @@ impl App {
             ctx_menu: None,
             confirm_delete: None,
             fullscreen: false,
-            refit_for: None,
+            fit_mode: false,
+            resize_level: None,
+            last_level: None,
             theme_tick: Instant::now(),
             title_drag_right: 0.0,
             icon_tex: make_icon_textures(&cc.egui_ctx),
@@ -791,7 +805,35 @@ impl App {
             resize_t: None,
             perf_last: None,
             perf_dts: Vec::new(),
+            latency_log: None,
+            lat_t0: Instant::now(),
+            lat_win_start: Instant::now(),
+            lat_last: Instant::now(),
+            lat_frames: 0,
+            lat_sum_ms: 0.0,
+            lat_max_ms: 0.0,
         };
+        {
+            let gi = app.rs.adapter.get_info();
+            crate::log_line(&format!(
+                "[gpu] backend={:?} name={:?} driver={:?}",
+                gi.backend, gi.name, gi.driver_info
+            ));
+        }
+        if let Ok(p) = std::env::var("PICVIEWER_LATENCY_LOG") {
+            if !p.is_empty() {
+                if let Ok(f) = std::fs::File::create(&p) {
+                    use std::io::Write as _;
+                    let mut w = std::io::BufWriter::new(f);
+                    let _ = writeln!(
+                        w,
+                        "# t_ms wall_ms frames fps avg_dt_ms max_dt_ms msg_n msg_avg_ms msg_max_ms msg_b0_le2 msg_b1_le5 msg_b2_le10 msg_b3_le16 msg_b4_le33 msg_b5_gt33"
+                    );
+                    let _ = w.flush();
+                    app.latency_log = Some(w);
+                }
+            }
+        }
         if app.mem.is_some() {
             // 自检模式不弹首次引导，避免界面状态影响采样
             app.wizard = None;
@@ -806,6 +848,51 @@ impl App {
             app.open_path(p);
         }
         app
+    }
+
+    /// 延迟实验采样：每 500ms 写一行帧率 / 帧间隔 / 鼠标消息排队延迟（仅 `PICVIEWER_LATENCY_LOG` 开启时）。
+    fn latency_tick(&mut self) {
+        if self.latency_log.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        if self.frame_no > 1 {
+            let dt = now.duration_since(self.lat_last).as_secs_f64() * 1000.0;
+            if dt < 2000.0 {
+                self.lat_frames += 1;
+                self.lat_sum_ms += dt;
+                if dt > self.lat_max_ms {
+                    self.lat_max_ms = dt;
+                }
+            }
+        }
+        self.lat_last = now;
+        let win_ms = now.duration_since(self.lat_win_start).as_secs_f64() * 1000.0;
+        if win_ms < 500.0 {
+            return;
+        }
+        let (mn, mavg, mmax, mb) = crate::wndhook::take_msg_latency();
+        let frames = self.lat_frames;
+        let fps = if win_ms > 0.0 { frames as f64 * 1000.0 / win_ms } else { 0.0 };
+        let avg = if frames > 0 { self.lat_sum_ms / frames as f64 } else { 0.0 };
+        let t_ms = now.duration_since(self.lat_t0).as_secs_f64() * 1000.0;
+        let wall_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if let Some(f) = self.latency_log.as_mut() {
+            use std::io::Write as _;
+            let _ = writeln!(
+                f,
+                "{:.0} {} {} {:.1} {:.2} {:.2} {} {:.2} {:.2} {} {} {} {} {} {}",
+                t_ms, wall_ms, frames, fps, avg, self.lat_max_ms, mn, mavg, mmax, mb[0], mb[1], mb[2], mb[3], mb[4], mb[5]
+            );
+            let _ = f.flush();
+        }
+        self.lat_win_start = now;
+        self.lat_frames = 0;
+        self.lat_sum_ms = 0.0;
+        self.lat_max_ms = 0.0;
     }
 
     fn pool(&self) -> MutexGuard<'_, TilePool> {
@@ -944,9 +1031,10 @@ impl App {
             has_alpha,
         });
         self.pool().clear();
-        // 「打开时自动适应窗口」：开 = 等比放大/缩小到完整显示（不超过 100%）；关 = 100% 居中
+        // 「打开时自动适应窗口」：开 = 等比放大/缩小到完整显示（不超过 100%）并跟随窗口尺寸；关 = 100% 居中
         let (cw, ch) = (self.canvas.width(), self.canvas.height());
-        self.cam = if self.settings.fit_on_open || cw < 1.0 || ch < 1.0 {
+        let fit = self.settings.fit_on_open || cw < 1.0 || ch < 1.0;
+        self.cam = if fit {
             Camera::fit(dw, dh, self.fit_area())
         } else {
             Camera {
@@ -954,6 +1042,9 @@ impl App {
                 zoom: 1.0,
             }
         };
+        self.fit_mode = fit;
+        self.last_level = None;
+        self.resize_level = None;
         self.minimap = None;
         self.worker = Some(TileWorker::new(doc.clone()));
         self.doc = Some(doc);
@@ -966,10 +1057,62 @@ impl App {
     fn fit_area(&self) -> [f32; 4] {
         let w = self.canvas.width();
         let h = self.canvas.height();
+        // 全屏时标题栏 / 工具条 / 状态行全部隐藏，画布按整屏计算适应区域
+        if self.fullscreen {
+            return [0.0, 0.0, w.max(64.0), h.max(64.0)];
+        }
         let mx = 24.0f32.min((w * 0.06).max(0.0));
         let top = 16.0f32.min((h * 0.04).max(0.0));
         let bottom = 100.0f32.min((h * 0.22).max(0.0));
         [mx, top, (w - 2.0 * mx).max(64.0), (h - top - bottom).max(64.0)]
+    }
+
+    /// 按当前画布把图片切到「适应窗口」并居中，记为适应窗口模式（之后画布变化自动跟着 fit）。
+    fn fit_camera(&mut self) {
+        if let Some(d) = &self.doc {
+            self.cam = Camera::fit(d.width, d.height, self.fit_area());
+            self.fit_mode = true;
+        }
+    }
+
+    /// 把手动缩放 / 平移的视图夹回新画布范围：某方向图片小于画布就居中，大于画布则不允许露出空白。
+    fn clamp_camera_to_canvas(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let cw = self.canvas.width();
+        let ch = self.canvas.height();
+        if cw <= 1.0 || ch <= 1.0 {
+            return;
+        }
+        let iw = d.width as f32 * self.cam.zoom;
+        let ih = d.height as f32 * self.cam.zoom;
+        if iw <= cw {
+            self.cam.offset[0] = (cw - iw) * 0.5;
+        } else {
+            self.cam.offset[0] = self.cam.offset[0].clamp(cw - iw, 0.0);
+        }
+        if ih <= ch {
+            self.cam.offset[1] = (ch - ih) * 0.5;
+        } else {
+            self.cam.offset[1] = self.cam.offset[1].clamp(ch - ih, 0.0);
+        }
+    }
+
+    /// 画布尺寸变化（拖动窗口边缘 / 最大化还原 / 全屏切换）后立即重排图片：
+    /// 适应窗口模式重新 fit 居中；手动缩放 / 平移模式保持画布中心对应的图像点不动，再夹回新画布范围。
+    fn relayout_on_canvas_resize(&mut self, old: Vec2, new: Vec2) {
+        if (new.x - old.x).abs() < 0.01 && (new.y - old.y).abs() < 0.01 {
+            return;
+        }
+        if self.doc.is_none() {
+            return;
+        }
+        if self.fit_mode {
+            self.fit_camera();
+            return;
+        }
+        self.cam.offset[0] += (new.x - old.x) * 0.5;
+        self.cam.offset[1] += (new.y - old.y) * 0.5;
+        self.clamp_camera_to_canvas();
     }
 
     fn next(&mut self, delta: isize) {
@@ -1087,6 +1230,9 @@ impl App {
         self.doc = Some(doc);
         self.full_quality_at = None;
         self.cam = Camera::fit(work.w, work.h, self.fit_area());
+        self.fit_mode = true;
+        self.last_level = None;
+        self.resize_level = None;
         self.minimap = None;
     }
 
@@ -1653,14 +1799,12 @@ impl App {
 
         // 遮罩放在 Order::Middle（低于弹窗的 Foreground）：egui 在遮罩被按下时会把它抬到同层最顶，
         // 若与弹窗同为 Foreground，遮罩会被抬到弹窗之上，把弹窗压暗并拦截所有点击（灰态卡死）。
+        // 点击遮罩只拦截输入，不关闭弹窗；只能由弹窗自身的关闭 / 取消 / 完成按钮关闭。
         egui::Area::new(egui::Id::new("resize_scrim"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                let r = ui.allocate_response(screen.size(), Sense::click());
-                if r.clicked() {
-                    close = true;
-                }
+                ui.allocate_response(screen.size(), Sense::click_and_drag());
                 ui.painter().rect_filled(screen, Rounding::ZERO, theme.scrim);
             });
 
@@ -1774,7 +1918,8 @@ impl App {
             self.open_saveas();
             return;
         }
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // 弹窗只由自身的关闭 / 取消 / 完成按钮关闭，点遮罩或按 Esc 都不关闭
+        if close {
             self.resize_dlg = None;
         } else {
             self.resize_dlg = Some(dlg);
@@ -1840,15 +1985,12 @@ impl App {
         let mut do_save = false;
         let screen = ctx.screen_rect();
 
-        // 遮罩在 Middle 层，弹窗在 Foreground 层，点遮罩只会关闭弹窗而不会盖住弹窗
+        // 遮罩在 Middle 层，弹窗在 Foreground 层；点遮罩只拦截输入，不关闭弹窗
         egui::Area::new(egui::Id::new("save_scrim"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                let r = ui.allocate_response(screen.size(), Sense::click());
-                if r.clicked() {
-                    close = true;
-                }
+                ui.allocate_response(screen.size(), Sense::click_and_drag());
                 ui.painter().rect_filled(screen, Rounding::ZERO, theme.scrim);
             });
 
@@ -2006,7 +2148,8 @@ impl App {
             self.do_save();
             return;
         }
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // 弹窗只由自身的关闭 / 取消 / 保存按钮关闭，点遮罩或按 Esc 都不关闭
+        if close {
             self.save_dlg = None;
         } else {
             self.save_dlg = Some(dlg);
@@ -2078,6 +2221,10 @@ impl App {
 
     // ---------------- 标题栏 ----------------
     fn title_bar(&mut self, ctx: &egui::Context) {
+        // 真全屏：无标题栏，整个窗口只显示图片内容（退出全屏由 Esc 触发）
+        if self.fullscreen {
+            return;
+        }
         let theme = self.theme;
         let icon_tex = self.pick_icon_tex(16.0, ctx.pixels_per_point()).cloned();
         let mut toggle_max = false;
@@ -2168,9 +2315,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(want));
         }
         if toggle_fs {
-            self.fullscreen = !self.fullscreen;
-            self.refit_for = Some([self.canvas.width(), self.canvas.height()]);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            self.set_fullscreen(ctx, !self.fullscreen);
         }
         if open_settings {
             if self.show_settings {
@@ -2180,6 +2325,30 @@ impl App {
                 self.close_transient_popups();
             }
         }
+    }
+
+    /// 进入 / 退出真全屏：系统无边框全屏覆盖整个显示器（含任务栏），窗口位置与尺寸由系统记忆并在退出时恢复。
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        if self.fullscreen == on {
+            return;
+        }
+        self.fullscreen = on;
+        if on {
+            self.close_transient_popups();
+            self.error = Some(("已进入全屏 · 按 Esc 退出".into(), Instant::now()));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        ctx.request_repaint();
+    }
+
+    /// 当前是否允许按 Esc 退出全屏：看图模式且没有弹窗 / 菜单 / 画廊 / 引导在占用 Esc。
+    fn fullscreen_esc_allowed(&self) -> bool {
+        self.fullscreen
+            && self.mode == Mode::View
+            && !self.typing()
+            && !self.show_thumbs
+            && self.wizard.is_none()
+            && self.ctx_menu.is_none()
     }
 
     /// 打开设置弹窗时收起其它临时层（右键菜单 / 画廊）。
@@ -2195,21 +2364,11 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(theme.canvas))
             .show(ctx, |ui| {
+                let prev_canvas_size = self.canvas.size();
                 let rect = ui.available_rect_before_wrap();
                 self.canvas = rect;
-                // 全屏切换后画布尺寸变了：按新画布重新适应窗口（居中显示，不再沿用旧偏移）
-                if let Some(old) = self.refit_for {
-                    if (rect.width() - old[0]).abs() > 1.0 || (rect.height() - old[1]).abs() > 1.0 {
-                        self.refit_for = None;
-                        if let Some(d) = &self.doc {
-                            let (w, h) = match &self.work {
-                                Some(k) => (k.w, k.h),
-                                None => (d.width, d.height),
-                            };
-                            self.cam = Camera::fit(w, h, self.fit_area());
-                        }
-                    }
-                }
+                // 画布尺寸变化（窗口缩放 / 最大化还原 / 全屏切换）：当帧立即重排图片
+                self.relayout_on_canvas_resize(prev_canvas_size, rect.size());
                 let resp = ui.allocate_rect(rect, Sense::click_and_drag());
 
                 // 超窗时右下角的小地图（鸟瞰图）：先算好矩形，命中它时画布不做平移 / 缩放 / 点击
@@ -2257,8 +2416,11 @@ impl App {
                     && resp.dragged_by(egui::PointerButton::Primary)
                 {
                     let d = resp.drag_delta();
-                    self.cam.offset[0] += d.x;
-                    self.cam.offset[1] += d.y;
+                    if d != Vec2::ZERO {
+                        self.cam.offset[0] += d.x;
+                        self.cam.offset[1] += d.y;
+                        self.fit_mode = false;
+                    }
                 }
                 // 右键：弹出画面右键菜单（仅看图模式、没有弹窗 / 浮层 / 引导时）
                 if resp.secondary_clicked() && self.ctx_menu_allowed() {
@@ -2284,9 +2446,7 @@ impl App {
                             };
                             self.last_click = if is_dbl { None } else { Some((now, pos)) };
                             if is_dbl {
-                                if let Some(d) = &self.doc {
-                                    self.cam = Camera::fit(d.width, d.height, self.fit_area());
-                                }
+                                self.fit_camera();
                             }
                         }
                     }
@@ -2320,9 +2480,7 @@ impl App {
                         self.next(-1);
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Num0)) {
-                        if let Some(d) = &self.doc {
-                            self.cam = Camera::fit(d.width, d.height, self.fit_area());
-                        }
+                        self.fit_camera();
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Num1)) {
                         self.zoom_to(1.0);
@@ -2394,6 +2552,14 @@ impl App {
                     let mut ready = false;
                     let mut verts = Vec::new();
                     let mut draws = Vec::new();
+                    let resizing = self.resizing();
+                    // 缩放期间锁定变化前的瓦片级别；缩放停止后，目标级别头像补齐前继续用旧级别顶着画，
+                    // 避免拖动窗口 / 最大化还原 / 全屏切换过程中出现整片空白或闪烁。
+                    let hold = if resizing {
+                        self.resize_level.or(self.last_level)
+                    } else {
+                        self.last_level
+                    };
                     {
                         let mut pool = pool_arc.lock().unwrap_or_else(|e| e.into_inner());
                         let fb = render::build_frame(
@@ -2403,9 +2569,19 @@ impl App {
                             ppp,
                             &mut pool,
                             self.frame_no,
+                            hold,
                         );
-                        need = fb.visible;
-                        ready = fb.tiles_needed > 0 && need.iter().all(|k| pool.contains(k));
+                        if resizing && self.resize_level.is_none() && self.last_level.is_some() {
+                            self.resize_level = hold;
+                        }
+                        if !resizing {
+                            self.resize_level = None;
+                        }
+                        self.last_level = Some(fb.level);
+                        need = fb.wanted;
+                        ready = fb.level == fb.target_level
+                            && fb.tiles_needed > 0
+                            && need.iter().all(|k| pool.contains(k));
                         verts = fb.verts;
                         draws = fb.draws;
                     }
@@ -2426,7 +2602,7 @@ impl App {
                         self.full_quality_at = Some(Instant::now());
                     }
                     // 缩放中暂停请求新瓦片（等尺寸稳定后一次补齐），避免边拖边缩时瓦片生成/上传风暴
-                    if !self.resizing() {
+                    if !resizing {
                         if let Some(w) = &mut self.worker {
                             let pool = pool_arc.lock().unwrap_or_else(|e| e.into_inner());
                             for k in &need {
@@ -2437,7 +2613,7 @@ impl App {
                         }
                     }
                     if self.worker.as_ref().map(|w| w.inflight_count() > 0).unwrap_or(false)
-                        && !self.resizing()
+                        && !resizing
                     {
                         ctx.request_repaint();
                     }
@@ -2605,6 +2781,7 @@ impl App {
                 // 让该点落在画布中心
                 self.cam.offset[0] = canvas.width() * 0.5 - ix * self.cam.zoom;
                 self.cam.offset[1] = canvas.height() * 0.5 - iy * self.cam.zoom;
+                self.fit_mode = false;
                 ctx.request_repaint();
             }
         }
@@ -2781,9 +2958,11 @@ impl App {
         self.cam.zoom = new;
         self.cam.offset[0] = anchor.x - self.canvas.left() - ax * new;
         self.cam.offset[1] = anchor.y - self.canvas.top() - ay * new;
+        self.fit_mode = false;
     }
 
     fn zoom_to(&mut self, z: f32) {
+        self.fit_mode = false;
         let c = self.canvas.center();
         self.zoom_at(c, z / self.cam.zoom.max(1e-6));
     }
@@ -2908,6 +3087,10 @@ impl App {
 
     // ---------------- 浮动工具条 + 状态行 ----------------
     fn toolbar(&mut self, ctx: &egui::Context) {
+        // 真全屏看图：底部工具条与状态行自动隐藏，只显示图片（裁切等编辑模式除外）
+        if self.fullscreen && self.mode == Mode::View {
+            return;
+        }
         // 设置弹窗 / 缩略图画廊 / 各类对话框出现时，浮动工具条与状态行让位
         if self.show_settings || self.show_thumbs {
             return;
@@ -3019,11 +3202,7 @@ impl App {
             match a {
                 Act::Prev => self.next(-1),
                 Act::Next => self.next(1),
-                Act::Fit => {
-                    if let Some(d) = self.doc.clone() {
-                        self.cam = Camera::fit(d.width, d.height, self.fit_area());
-                    }
-                }
+                Act::Fit => self.fit_camera(),
                 Act::OneToOne => self.zoom_to(1.0),
                 Act::Rotate => {
                     self.push_op(Op::RotateCw);
@@ -3061,15 +3240,12 @@ impl App {
         let mut close = false;
         let mut reset = false;
 
-        // 遮罩：点击弹窗外部关闭；遮罩层低于弹窗层（Foreground），避免被 egui 抬升后盖住弹窗
+        // 遮罩层低于弹窗层（Foreground），只拦截输入、不关闭弹窗；避免被 egui 抬升后盖住弹窗
         egui::Area::new(egui::Id::new("settings_scrim"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                let r = ui.allocate_response(screen.size(), Sense::click());
-                if r.clicked() {
-                    close = true;
-                }
+                ui.allocate_response(screen.size(), Sense::click_and_drag());
                 ui.painter().rect_filled(screen, Rounding::ZERO, theme.scrim);
             });
 
@@ -3286,7 +3462,8 @@ impl App {
             self.theme = Theme::of(ThemeMode::parse(&self.settings.theme_str));
             self.theme.apply(ctx);
         }
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // 弹窗只由自身的关闭 / 完成按钮关闭，点遮罩或按 Esc 都不关闭
+        if close {
             self.show_settings = false;
         }
     }
@@ -3615,6 +3792,7 @@ impl App {
         let mut next = false;
         let mut back = false;
         let mut finish = false;
+        // 遮罩只拦截输入，不关闭引导卡片
         egui::Area::new(egui::Id::new("wizard_scrim"))
             .order(egui::Order::Middle)
             .fixed_pos(Pos2::ZERO)
@@ -4080,11 +4258,7 @@ impl App {
         match a {
             CtxAct::Prev => self.next(-1),
             CtxAct::Next => self.next(1),
-            CtxAct::Fit => {
-                if let Some(d) = self.doc.clone() {
-                    self.cam = Camera::fit(d.width, d.height, self.fit_area());
-                }
-            }
+            CtxAct::Fit => self.fit_camera(),
             CtxAct::Actual => self.zoom_to(1.0),
             CtxAct::RotL => self.push_op(Op::RotateCcw),
             CtxAct::RotR => self.push_op(Op::RotateCw),
@@ -4182,14 +4356,12 @@ impl App {
         let screen = ctx.screen_rect();
         let mut close = false;
         let mut go = false;
+        // 遮罩只拦截输入，不关闭弹窗；只能由弹窗自身的「取消」按钮关闭
         egui::Area::new(egui::Id::new("del_scrim"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                let r = ui.allocate_response(screen.size(), Sense::click());
-                if r.clicked() {
-                    close = true;
-                }
+                ui.allocate_response(screen.size(), Sense::click_and_drag());
                 ui.painter().rect_filled(screen, Rounding::ZERO, theme.scrim);
             });
         egui::Area::new(egui::Id::new("del_card"))
@@ -4246,7 +4418,8 @@ impl App {
             self.delete_current_to_recycle();
             return;
         }
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // 确认框只由自身的关闭 / 取消 / 移到回收站按钮关闭，点遮罩或按 Esc 都不关闭
+        if close {
             self.confirm_delete = None;
         }
     }
@@ -4864,6 +5037,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_no += 1;
+        self.latency_tick();
         // 帧间隔采样（仅排查用：环境变量 PICVIEWER_FRAME_LOG=1 时每 60 帧写一行日志）
         if frame_log_on() {
             let now = Instant::now();
@@ -4931,6 +5105,10 @@ impl eframe::App for App {
         }
         // 自检注入（--tab-hold / --drop-sim）必须在 tab_keys 之前，走与真实输入相同的事件路径
         crate::selfcheck_step(ctx, self.doc.is_some(), self.frame_no);
+        // 全屏按 Esc 退出并恢复窗口与 UI（弹窗 / 菜单 / 画廊打开时 Esc 先归它们，不退出全屏）
+        if self.fullscreen_esc_allowed() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.set_fullscreen(ctx, false);
+        }
         // 缩略图画廊快捷键：按住 Tab 显示、松开隐藏，点按 Tab / Space 开关；须在 canvas_ui 之前
         self.tab_keys(ctx);
         if self.thumbs.pump(ctx) {

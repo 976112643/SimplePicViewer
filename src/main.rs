@@ -9,6 +9,9 @@
 //! - `--shot <dir> [img]` 出运行截图
 //! - `--plugins [探针]` 插件链路自检；`--decode <文件...>` 解码自检（含自带 HEIC/RAW）
 //! - `--assoc-reg <dir.json>` / `--assoc-unreg <dir.json>` 注册表写/清理（供脚本点验）
+//! - `--present <fifo|auto|mailbox|fifo-default>` 呈现模式（也可用环境变量 `PICVIEWER_PRESENT`）：
+//!   `fifo`（默认）= Fifo + 帧延迟上限 1；`auto` = AutoNoVsync + 1（无垂直同步，本机 Vulkan 走 Immediate）；
+//!   `mailbox` = Mailbox + 1；`fifo-default` = 垂直同步 + 默认帧延迟（旧默认配置，回退用）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -127,9 +130,13 @@ fn main() -> eframe::Result<()> {
     let mut decode_files: Vec<PathBuf> = Vec::new();
     let mut mem_out: Option<PathBuf> = None;
     let mut mem_files: Vec<PathBuf> = Vec::new();
+    let mut present_arg: Option<String> = None;
 
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--present" => {
+                present_arg = args.next();
+            }
             "--bench" => {
                 bench_out = args.next().map(PathBuf::from);
                 while let Some(p) = args.peek() {
@@ -362,6 +369,43 @@ fn main() -> eframe::Result<()> {
         desc.memory_hints = eframe::wgpu::MemoryHints::MemoryUsage;
         desc
     });
+
+    // 呈现模式 / 帧延迟（解决 Windows wgpu 默认 FIFO 排队 3 帧造成的拖动与交互延迟）：
+    // - fifo（默认）：Fifo + desired_maximum_frame_latency = 1（垂直同步但帧延迟上限 1）。
+    //   实测本机 Vulkan（GTX 1650 / 621.24）：fifo 在原生拖动时约 60fps、CPU 31ms/2s；
+    //   而 AutoNoVsync（Immediate）与 Mailbox 在系统移动循环里会空转跑到 ~600fps、
+    //   单核占用 73–80%，故默认取 fifo，仍保留帧延迟上限 1 的低延迟队列。
+    // - auto：AutoNoVsync + 1（无垂直同步；Vulkan 支持 Immediate 时落到 Immediate，可能撕裂/高 CPU）。
+    // - mailbox：Mailbox + 1（不撕、单帧队列；同样在拖动时高 CPU）。
+    // - fifo-default：AutoVsync + 默认帧延迟（旧默认配置，保留作回退）。
+    let present_mode_str = present_arg
+        .or_else(|| std::env::var("PICVIEWER_PRESENT").ok())
+        .unwrap_or_else(|| "fifo".to_string())
+        .trim()
+        .to_ascii_lowercase();
+    let (pm, latency, mode_norm) = match present_mode_str.as_str() {
+        "" | "fifo" | "fifo1" => (eframe::wgpu::PresentMode::Fifo, Some(1u32), "fifo"),
+        "auto" | "low" => (
+            eframe::wgpu::PresentMode::AutoNoVsync,
+            Some(1u32),
+            "auto",
+        ),
+        "mailbox" => (eframe::wgpu::PresentMode::Mailbox, Some(1u32), "mailbox"),
+        "fifo-default" | "legacy" | "fifo2" => {
+            (eframe::wgpu::PresentMode::AutoVsync, None, "fifo-default")
+        }
+        other => {
+            log_line(&format!(
+                "[present] 未知模式 {other:?}，回退默认 fifo（可选 fifo/auto/mailbox/fifo-default）"
+            ));
+            (eframe::wgpu::PresentMode::Fifo, Some(1u32), "fifo")
+        }
+    };
+    wgpu_options.present_mode = pm;
+    wgpu_options.desired_maximum_frame_latency = latency;
+    log_line(&format!(
+        "[present] mode={mode_norm} requested={pm:?} desired_maximum_frame_latency={latency:?}"
+    ));
 
     // 窗口 / 任务栏 / Alt+Tab 图标：与 assets\icon.ico 同源的 256 RGBA（由 make_icon.py 一并导出）
     let icon_rgba = include_bytes!("../assets/icon_256.rgba").to_vec();
