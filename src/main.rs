@@ -38,6 +38,64 @@ static LOG_T0: Mutex<Option<Instant>> = Mutex::new(None);
 /// 本机自动化环境无法注入系统级键盘事件，这条通路用来验证 Tab 处理分支本身。
 pub static INJECT_TAB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `--tab-hold <ms>`：图片就绪后注入 Tab 按下并保持 ms 毫秒再注入松开（模拟「按住 Tab 看画廊」）。
+pub static TAB_HOLD_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct TabHold {
+    ms: u64,
+    started: Option<Instant>,
+}
+static TAB_HOLD_REQ: Mutex<Option<TabHold>> = Mutex::new(None);
+
+/// `--drop-sim <文件>`：窗口起来后往 egui 的 dropped_files 里塞一条拖放文件（模拟拖放打开）。
+static DROP_SIM: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn injected_key(pressed: bool) -> eframe::egui::Event {
+    eframe::egui::Event::Key {
+        key: eframe::egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: eframe::egui::Modifiers::NONE,
+    }
+}
+
+/// 由 App::update 每帧调用：推进 --tab-hold / --drop-sim 自检注入（走真实事件路径）。
+pub fn selfcheck_step(ctx: &eframe::egui::Context, ready: bool, frame_no: u64) {
+    let mut holding = false;
+    if let Ok(mut g) = TAB_HOLD_REQ.lock() {
+        if let Some(h) = g.as_mut() {
+            if ready && h.started.is_none() {
+                ctx.input_mut(|i| i.events.push(injected_key(true)));
+                h.started = Some(Instant::now());
+                TAB_HOLD_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(t0) = h.started {
+                if t0.elapsed().as_millis() as u64 >= h.ms {
+                    ctx.input_mut(|i| i.events.push(injected_key(false)));
+                    TAB_HOLD_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+                    *g = None;
+                } else {
+                    holding = true;
+                }
+            }
+        }
+    }
+    if holding {
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    if frame_no >= 4 {
+        let p = DROP_SIM.lock().ok().and_then(|mut g| g.take());
+        if let Some(p) = p {
+            ctx.input_mut(|i| {
+                i.raw.dropped_files.push(eframe::egui::DroppedFile {
+                    path: Some(p.clone()),
+                    ..Default::default()
+                })
+            });
+        }
+    }
+}
+
 /// 极简日志：写到 `%TEMP%\simplepicviewer.log`，不弹窗、不影响界面。
 pub fn log_line(s: &str) {
     use std::io::Write as _;
@@ -102,6 +160,16 @@ fn main() -> eframe::Result<()> {
             }
             "--tab-once" => {
                 INJECT_TAB.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            "--tab-hold" => {
+                let ms = args.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(800);
+                *TAB_HOLD_REQ.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(TabHold { ms, started: None });
+            }
+            "--drop-sim" => {
+                if let Some(p) = args.next() {
+                    *DROP_SIM.lock().unwrap_or_else(|e| e.into_inner()) = Some(PathBuf::from(p));
+                }
             }
             // 解码自检：--decode <文件...>
             "--decode" => {

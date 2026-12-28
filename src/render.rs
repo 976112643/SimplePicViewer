@@ -434,14 +434,17 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn fit(img_w: u32, img_h: u32, canvas: [f32; 2]) -> Self {
-        if img_w == 0 || img_h == 0 {
+    /// 把图像等比放进画布内的「可用区域」`area = [x0, y0, w, h]`（画布局部坐标，点），
+    /// 并在该区域内水平/垂直居中——左右边距、上下边距对称，不会再出现贴边或偏向一侧。
+    pub fn fit(img_w: u32, img_h: u32, area: [f32; 4]) -> Self {
+        if img_w == 0 || img_h == 0 || area[2] <= 0.0 || area[3] <= 0.0 {
             return Self { offset: [0.0, 0.0], zoom: 1.0 };
         }
-        let z = (canvas[0] / img_w as f32).min(canvas[1] / img_h as f32).min(1.0);
+        let z = (area[2] / img_w as f32).min(area[3] / img_h as f32).min(1.0);
         let zoom = if z.is_finite() && z > 0.0 { z } else { 1.0 };
-        let offset =
-            [(canvas[0] - img_w as f32 * zoom) * 0.5, (canvas[1] - img_h as f32 * zoom) * 0.5];
+        let iw = img_w as f32 * zoom;
+        let ih = img_h as f32 * zoom;
+        let offset = [area[0] + (area[2] - iw) * 0.5, area[1] + (area[3] - ih) * 0.5];
         Self { offset, zoom }
     }
 }

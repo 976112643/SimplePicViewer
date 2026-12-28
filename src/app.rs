@@ -36,6 +36,249 @@ const BAR_H: f32 = 52.0;
 const STATUS_H: f32 = 18.0;
 const BOTTOM_H: f32 = 52.0;
 
+// ---- 统一视觉 token：右键菜单 / 设置弹窗 / 底部工具条 / 各类对话框共用同一套 ----
+/// 浮动表面（工具条、画廊、设置弹窗、各对话框）圆角
+const R_SURF: f32 = 14.0;
+/// 菜单圆角
+const R_MENU: f32 = 12.0;
+/// 控件（按钮、输入框）圆角
+const R_CTRL: f32 = 7.0;
+/// 列表项 / 缩略图格悬停圆角
+const R_ITEM: f32 = 8.0;
+/// 控件标准高度
+const CTRL_H: f32 = 30.0;
+/// 浮动表面统一阴影
+fn surface_shadow(theme: &Theme) -> egui::epaint::Shadow {
+    egui::epaint::Shadow {
+        offset: Vec2::new(0.0, 8.0),
+        blur: 24.0,
+        spread: 0.0,
+        color: theme.shadow,
+    }
+}
+
+/// 统一「浮动表面」：bar 底 + 1px border + 圆角 + 阴影。菜单 / 弹窗 / 工具条 / 画廊都用它。
+fn surface_frame(theme: &Theme, radius: f32) -> egui::Frame {
+    egui::Frame::none()
+        .fill(theme.bar)
+        .stroke(Stroke::new(1.0, theme.border))
+        .rounding(Rounding::same(radius))
+        .shadow(surface_shadow(theme))
+}
+
+/// 颜色线性混合（t=0 取 a，t=1 取 b）。
+fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+}
+
+/// 主按钮（强调底 + 白字），统一高度 / 圆角 / 字号。
+fn btn_primary(ui: &mut egui::Ui, label: &str, theme: &Theme) -> egui::Response {
+    let galley = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), theme.on_accent)
+    });
+    let w = (galley.size().x + 32.0).max(76.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, CTRL_H), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fill = if resp.is_pointer_button_down_on() {
+        mix_color(theme.accent_fill, Color32::BLACK, 0.10)
+    } else if resp.hovered() {
+        mix_color(theme.accent_fill, Color32::WHITE, 0.12)
+    } else {
+        theme.accent_fill
+    };
+    ui.painter().rect_filled(r, Rounding::same(R_CTRL), fill);
+    ui.painter().galley(
+        Pos2::new(r.center().x - galley.size().x * 0.5, r.center().y - galley.size().y * 0.5),
+        galley,
+        theme.on_accent,
+    );
+    resp
+}
+
+/// 次按钮（透明底 + 1px 边框），与主按钮同高同圆角。
+fn btn_secondary(ui: &mut egui::Ui, label: &str, theme: &Theme) -> egui::Response {
+    let galley = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), theme.text)
+    });
+    let w = (galley.size().x + 32.0).max(76.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, CTRL_H), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.hovered() {
+        ui.painter().rect_filled(r, Rounding::same(R_CTRL), theme.hover);
+    }
+    ui.painter().rect_stroke(r, Rounding::same(R_CTRL), Stroke::new(1.0, theme.border));
+    ui.painter().galley(
+        Pos2::new(r.center().x - galley.size().x * 0.5, r.center().y - galley.size().y * 0.5),
+        galley,
+        theme.text,
+    );
+    resp
+}
+
+/// 危险主按钮（关闭/删除确认用）。
+fn btn_danger(ui: &mut egui::Ui, label: &str, theme: &Theme) -> egui::Response {
+    let galley = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), theme.on_accent)
+    });
+    let w = (galley.size().x + 32.0).max(76.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, CTRL_H), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fill = if resp.hovered() {
+        mix_color(theme.danger, Color32::WHITE, 0.10)
+    } else {
+        theme.danger
+    };
+    ui.painter().rect_filled(r, Rounding::same(R_CTRL), fill);
+    ui.painter().galley(
+        Pos2::new(r.center().x - galley.size().x * 0.5, r.center().y - galley.size().y * 0.5),
+        galley,
+        theme.on_accent,
+    );
+    resp
+}
+
+/// 弹窗右上角关闭按钮（28×28 圆角悬停 + 手绘 ✕）。
+fn dialog_close_btn(ui: &mut egui::Ui, theme: &Theme) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(r, Rounding::same(R_CTRL), theme.hover);
+    }
+    let c = r.center();
+    let h = 5.0;
+    let st = Stroke::new(1.3, if resp.hovered() { theme.text } else { theme.text_dim });
+    ui.painter().line_segment([Pos2::new(c.x - h, c.y - h), Pos2::new(c.x + h, c.y + h)], st);
+    ui.painter().line_segment([Pos2::new(c.x + h, c.y - h), Pos2::new(c.x - h, c.y + h)], st);
+    resp.clicked()
+}
+
+/// 全屏按钮的小图标：四角框（进入全屏）/ 内收四角（退出全屏）。
+fn paint_fullscreen_icon(p: &egui::Painter, c: Pos2, color: Color32, exit: bool) {
+    let s = Stroke::new(1.4, color);
+    let o = 6.0;
+    let l = 3.6;
+    // 四个角：进入全屏朝外，退出全屏朝内
+    let dirs = [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    for (dx, dy) in dirs {
+        let corner = Pos2::new(c.x + dx * o, c.y + dy * o);
+        if exit {
+            // 尖角朝中心：从角点向内画两条短线
+            p.line_segment([corner, corner + Vec2::new(-dx * l, 0.0)], s);
+            p.line_segment([corner, corner + Vec2::new(0.0, -dy * l)], s);
+        } else {
+            p.line_segment([corner, corner + Vec2::new(dx * l, 0.0)], s);
+            p.line_segment([corner, corner + Vec2::new(0.0, dy * l)], s);
+        }
+    }
+}
+
+/// 空态「打开图片」按钮里的相框图标。
+fn paint_icon_open(p: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.4, color);
+    let r = Rect::from_center_size(c, Vec2::new(15.0, 12.0));
+    p.rect_stroke(r, Rounding::same(2.0), s);
+    p.line_segment([Pos2::new(r.left() + 3.0, r.bottom() - 3.5), Pos2::new(r.center().x - 1.0, r.center().y - 0.5)], s);
+    p.line_segment([Pos2::new(r.center().x - 1.0, r.center().y - 0.5), Pos2::new(r.right() - 3.0, r.bottom() - 3.5)], s);
+    p.circle_filled(Pos2::new(r.right() - 4.0, r.top() + 3.5), 1.3, color);
+}
+
+/// 标题栏图标按钮（全屏 / 设置齿轮）：与窗口按钮同高，悬停给圆角底。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TitleIcon {
+    Fullscreen,
+    Gear,
+}
+
+fn title_icon_btn(
+    ui: &mut egui::Ui,
+    kind: TitleIcon,
+    theme: &Theme,
+    active: bool,
+    tip: &str,
+) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(40.0, TITLE_H), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            Rect::from_min_size(r.min + Vec2::new(3.0, 4.0), Vec2::new(34.0, TITLE_H - 8.0)),
+            Rounding::same(6.0),
+            theme.hover,
+        );
+    }
+    let color = if active {
+        theme.accent_text
+    } else if resp.hovered() {
+        theme.text
+    } else {
+        theme.text_dim
+    };
+    match kind {
+        TitleIcon::Fullscreen => paint_fullscreen_icon(ui.painter(), r.center(), color, active),
+        TitleIcon::Gear => paint_icon(ui.painter(), r.center(), Icon::Gear, color),
+    }
+    resp.on_hover_text(tip)
+}
+
+/// 小地图布局：返回（外框矩形, 图像矩形）。固定右下角，宽 168、高不超过 132。
+fn minimap_layout(canvas: Rect, img_w: u32, img_h: u32) -> (Rect, Rect) {
+    let pad = 4.0;
+    let max_w = 168.0f32;
+    let max_h = 132.0f32;
+    let aspect = img_w.max(1) as f32 / img_h.max(1) as f32;
+    let mut iw = max_w;
+    let mut ih = iw / aspect.max(1e-4);
+    if ih > max_h {
+        ih = max_h;
+        iw = ih * aspect;
+    }
+    let iw = iw.max(20.0);
+    let ih = ih.max(20.0);
+    let box_rect = Rect::from_min_size(
+        Pos2::new(
+            canvas.right() - 18.0 - (iw + pad * 2.0),
+            canvas.bottom() - 18.0 - (ih + pad * 2.0),
+        ),
+        Vec2::new(iw + pad * 2.0, ih + pad * 2.0),
+    );
+    let img_rect = box_rect.shrink(pad);
+    (box_rect, img_rect)
+}
+
+/// 给小地图生成整图缩略贴图（显示方向，保持长宽比，最大边 220）。
+fn make_minimap_texture(ctx: &egui::Context, doc: &Doc) -> egui::TextureHandle {
+    let (dw, dh) = (doc.width.max(1), doc.height.max(1));
+    let max_side = 220u32;
+    let scale = (max_side as f32 / dw.max(dh) as f32).min(1.0);
+    let tw = ((dw as f32 * scale).round() as u32).max(1);
+    let th = ((dh as f32 * scale).round() as u32).max(1);
+    let mut rgba = vec![0u8; (tw * th * 4) as usize];
+    for y in 0..th {
+        let iy = (((y as f32 + 0.5) * dh as f32 / th as f32) as u32).min(dh - 1);
+        for x in 0..tw {
+            let ix = (((x as f32 + 0.5) * dw as f32 / tw as f32) as u32).min(dw - 1);
+            let (sx, sy) = crate::tiler::orient_src(doc.orientation, ix, iy, doc.src_w, doc.src_h);
+            let s = ((sy as usize) * doc.src_w as usize + sx as usize) * 4;
+            let d = ((y as usize) * tw as usize + x as usize) * 4;
+            if s + 4 <= doc.pixels.len() {
+                rgba[d] = doc.pixels[s + 2];
+                rgba[d + 1] = doc.pixels[s + 1];
+                rgba[d + 2] = doc.pixels[s];
+                rgba[d + 3] = doc.pixels[s + 3];
+            }
+        }
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &rgba);
+    ctx.load_texture("minimap", img, egui::TextureOptions::LINEAR)
+}
+
 // 应用图标的原始 RGBA 位图（与 assets\icon.ico 各尺寸同源，由 assets\make_icon.py 生成）。
 // 标题栏 / 设置页 / 引导卡片按显示尺寸取最接近的一档贴图，不把 1024 缩糊。
 static ICON_RGBA: [(u32, &[u8]); 5] = [
@@ -64,7 +307,6 @@ enum CtxAct {
     CopyPath,
     Reveal,
     Delete,
-    Fullscreen,
 }
 
 /// 右键菜单状态：弹出时的鼠标位置（窗口坐标）。
@@ -73,8 +315,8 @@ struct CtxMenu {
     pos: Pos2,
 }
 
-const CTX_W: f32 = 216.0;
-const CTX_ITEM_H: f32 = 28.0;
+const CTX_W: f32 = 220.0;
+const CTX_ITEM_H: f32 = 30.0;
 
 pub struct Args {
     pub open: Option<PathBuf>,
@@ -176,10 +418,14 @@ struct SaveDlg {
 #[derive(Default)]
 struct Thumbs {
     cache: HashMap<usize, egui::TextureHandle>,
+    /// 已退役的贴图：至少多留一帧再释放。
+    /// 同一帧里刚提交过 painter.image(tex) 的贴图不能被 drop —— egui 会在这一帧的
+    /// render 里销毁它，wgpu 提交时校验失败直接 panic（Tab 画廊点选闪退就是这么来的）。
+    retired: Vec<egui::TextureHandle>,
     pending: HashSet<usize>,
     decoded_total: u32,
     files_len: usize,
-    /// 打开浮层时把当前项滚到可见位置，只滚一次
+    /// 打开画廊时把当前项滚到可见位置，只滚一次
     need_scroll: bool,
     tx: Option<Sender<usize>>,
     rx: Option<Receiver<(usize, u32, u32, Vec<u8>)>>,
@@ -187,7 +433,8 @@ struct Thumbs {
 
 impl Thumbs {
     fn reset(&mut self, files: &[PathBuf], ctx: Option<egui::Context>) {
-        self.cache.clear();
+        // 不直接 clear：把旧贴图移进 retired，下一帧 pump() 开头再释放
+        self.retired.extend(self.cache.drain().map(|(_, t)| t));
         self.pending.clear();
         self.decoded_total = 0;
         self.need_scroll = true;
@@ -233,6 +480,8 @@ impl Thumbs {
 
     /// 收取解码结果；返回是否有新缩略图可用。
     fn pump(&mut self, ctx: &egui::Context) -> bool {
+        // 上一帧已提交完毕，这里释放退役贴图是安全的
+        self.retired.clear();
         let mut got = false;
         if let Some(rx) = &self.rx {
             while let Ok((i, w, h, bgra)) = rx.try_recv() {
@@ -271,7 +520,6 @@ enum Act {
     Resize,
     SaveAs,
     Slideshow,
-    Settings,
     // 裁切页内部动作
     RotL,
     RotR,
@@ -327,10 +575,12 @@ pub struct App {
     settings_cat: usize,
     wizard: Option<usize>,
     show_thumbs: bool,
-    /// 浮层是在当前这一帧刚被打开的（同一帧内的 Tab/Space 事件不能立刻又把它关掉）。
-    thumbs_fresh: bool,
+    /// Tab 按住状态：(按下时刻, 按下前画廊是否已可见)。按住=临时显示，松开即收起；点按=开关切换。
+    tab_hold: Option<(Instant, bool)>,
     thumb_sel: usize,
     thumbs: Thumbs,
+    /// 超窗小地图的整图缩略贴图（与当前 doc 绑定，换图/编辑后清空重建）
+    minimap: Option<egui::TextureHandle>,
     /// 上一次画布单击的 (时间, 位置)，用于自建双击判定。
     last_click: Option<(Instant, egui::Pos2)>,
 
@@ -457,10 +707,11 @@ impl App {
             settings_cat: 0,
             wizard,
             show_thumbs: false,
-            thumbs_fresh: false,
+            tab_hold: None,
             thumb_sel: 0,
             last_click: None,
             thumbs: Thumbs::default(),
+            minimap: None,
             base: None,
             ops: Vec::new(),
             redo: Vec::new(),
@@ -640,16 +891,22 @@ impl App {
         });
         self.pool().clear();
         self.cam = Camera::fit(dw, dh, self.fit_area());
+        self.minimap = None;
         self.worker = Some(TileWorker::new(doc.clone()));
         self.doc = Some(doc);
         self.load_rx = None;
         self.full_quality_at = None;
     }
 
-    fn fit_area(&self) -> [f32; 2] {
-        let w = (self.canvas.width() - 32.0).max(64.0);
-        let h = (self.canvas.height() - BAR_H - STATUS_H - 44.0).max(64.0);
-        [w, h]
+    /// 「适应窗口」的可用区域（画布局部坐标 [x0, y0, w, h]）。
+    /// 左右各留 24、上留 16、下留 100（给底部工具条与状态行）——四周留白对称，图像在区域内居中。
+    fn fit_area(&self) -> [f32; 4] {
+        let w = self.canvas.width();
+        let h = self.canvas.height();
+        let mx = 24.0f32.min((w * 0.06).max(0.0));
+        let top = 16.0f32.min((h * 0.04).max(0.0));
+        let bottom = 100.0f32.min((h * 0.22).max(0.0));
+        [mx, top, (w - 2.0 * mx).max(64.0), (h - top - bottom).max(64.0)]
     }
 
     fn next(&mut self, delta: isize) {
@@ -705,19 +962,21 @@ impl App {
         }
         let Some(doc) = self.doc.clone() else { return false };
         let (w, h) = Doc::display_dims(doc.src_w, doc.src_h, doc.orientation);
-        let pixels: Arc<Vec<u8>> = if doc.src_w == w && doc.src_h == h {
+        let pixels: Arc<Vec<u8>> = if doc.orientation <= 1 {
             doc.pixels.clone()
         } else {
+            // 与瓦片渲染共用同一张方向映射表，保证编辑基线、裁切坐标与屏幕所见一致
             let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
             let stride = (w as usize) * 4;
             for dy in 0..h {
                 for dx in 0..w {
-                    let (sx, sy) = match doc.orientation {
-                        3 => (doc.src_w - 1 - dx, doc.src_h - 1 - dy),
-                        6 => (dy, doc.src_h - 1 - dx),
-                        8 => (doc.src_w - 1 - dy, dx),
-                        _ => (dx, dy),
-                    };
+                    let (sx, sy) = crate::tiler::orient_src(
+                        doc.orientation,
+                        dx,
+                        dy,
+                        doc.src_w,
+                        doc.src_h,
+                    );
                     let s = (sy as usize * doc.src_w as usize + sx as usize) * 4;
                     let d = dy as usize * stride + dx as usize * 4;
                     out[d..d + 4].copy_from_slice(&doc.pixels[s..s + 4]);
@@ -752,6 +1011,7 @@ impl App {
         self.doc = Some(doc);
         self.full_quality_at = None;
         self.cam = Camera::fit(work.w, work.h, self.fit_area());
+        self.minimap = None;
     }
 
     fn rebuild_work(&mut self) {
@@ -855,11 +1115,47 @@ impl App {
         ]
     }
 
+    /// 屏幕坐标 p 命中的裁切手柄 / 框内移动（屏幕像素热区：角 13px、边 10px 带宽，小框按比例收窄）。
+    fn crop_hit(&self, p: Pos2) -> Option<Handle> {
+        let (x, y, w, h) = self.crop.rect;
+        let r = Rect::from_min_max(self.img_to_screen(x, y), self.img_to_screen(x + w, y + h));
+        let corner_px = 13.0f32;
+        for (c, hd) in [
+            (r.min, Handle::Nw),
+            (r.right_top(), Handle::Ne),
+            (r.right_bottom(), Handle::Se),
+            (r.left_bottom(), Handle::Sw),
+        ] {
+            if (p - c).length() <= corner_px {
+                return Some(hd);
+            }
+        }
+        let band = (r.width().min(r.height()) * 0.3).clamp(4.0, 10.0);
+        let in_x = p.x >= r.left() && p.x <= r.right();
+        let in_y = p.y >= r.top() && p.y <= r.bottom();
+        if in_x && (p.y - r.top()).abs() <= band {
+            return Some(Handle::N);
+        }
+        if in_x && (p.y - r.bottom()).abs() <= band {
+            return Some(Handle::S);
+        }
+        if in_y && (p.x - r.left()).abs() <= band {
+            return Some(Handle::W);
+        }
+        if in_y && (p.x - r.right()).abs() <= band {
+            return Some(Handle::E);
+        }
+        if r.contains(p) {
+            return Some(Handle::Move);
+        }
+        None
+    }
+
     /// 裁切交互：拖动移动、8 手柄缩放、框外拖出新框、方向键微调。
     fn crop_interact(&mut self, ui: &mut egui::Ui) {
         let Some(work) = self.work.clone() else { return };
         let (iw, ih) = (work.w as f32, work.h as f32);
-        let zoom = self.cam.zoom;
+        let canvas = self.canvas;
 
         let (ptr, pressed, released, down, shift, ctrl) = ui.input(|i| {
             (
@@ -871,115 +1167,91 @@ impl App {
                 i.modifiers.ctrl,
             )
         });
+        // 指针在浮动工具条 / 标题栏 / 画廊等其它 UI 之上时，画布不接管按下与拖动。
+        // （工具条是本帧之后才创建的 Area，这里读到的是上一帧的 layer 命中结果）
+        let over_ui = ui.ctx().is_pointer_over_area();
 
-        // 起手：先看是否点在手柄上，再看是否点在框内，否则从该点拉出新框
+        // 起手：仅当指针落在画布内、且不在其它 UI 上时才判定
         if pressed && !ctrl {
             if let Some(p) = ptr {
-                let (ix, iy) = self.screen_to_img(p);
-                let tol = (10.0 / zoom).max(1.0);
-                let mut hit: Option<Handle> = None;
-                let mut best = f32::MAX;
-                for (h, (hx, hy)) in self.handle_points() {
-                    let d = ((hx - ix).powi(2) + (hy - iy).powi(2)).sqrt();
-                    if d < tol && d < best {
-                        best = d;
-                        hit = Some(h);
+                if canvas.contains(p) && !over_ui {
+                    let (ix, iy) = self.screen_to_img(p);
+                    let hit = self.crop_hit(p);
+                    match hit {
+                        Some(hd) => {
+                            self.crop.drag = Some(CropDrag {
+                                handle: Some(hd),
+                                start_ptr: (ix, iy),
+                                start_rect: self.crop.rect,
+                            });
+                        }
+                        None => {
+                            // 框外按下：以夹到图像内的按下点为锚，拉出新框
+                            let ax = if iw > 2.0 * CROP_MIN { ix.clamp(CROP_MIN, iw - CROP_MIN) } else { iw * 0.5 };
+                            let ay = if ih > 2.0 * CROP_MIN { iy.clamp(CROP_MIN, ih - CROP_MIN) } else { ih * 0.5 };
+                            let start = crop_new_rect((ax, ay), (ax, ay), self.crop.ratio.value(), iw, ih);
+                            self.crop.rect = start;
+                            self.crop.drag = Some(CropDrag {
+                                handle: None,
+                                start_ptr: (ix, iy),
+                                start_rect: start,
+                            });
+                        }
                     }
                 }
-                let (x, y, w, h) = self.crop.rect;
-                let inside = ix >= x && ix <= x + w && iy >= y && iy <= y + h;
-                let handle = if hit.is_some() {
-                    hit
-                } else if inside {
-                    Some(Handle::Move)
-                } else {
-                    // 从框外起手：新框
-                    self.crop.rect = (ix.max(0.0).min(iw - 8.0), iy.max(0.0).min(ih - 8.0), 8.0, 8.0);
-                    None
-                };
-                self.crop.drag = Some(CropDrag {
-                    handle,
-                    start_ptr: (ix, iy),
-                    start_rect: self.crop.rect,
-                });
             }
         }
-
         if down {
             if let (Some(d), Some(p)) = (self.crop.drag, ptr) {
                 let (ix, iy) = self.screen_to_img(p);
-                let dx = ix - d.start_ptr.0;
-                let dy = iy - d.start_ptr.1;
-                let (sx, sy, sw, sh) = d.start_rect;
                 let ratio = self.crop.ratio.value();
-                let mut rect = match d.handle {
-                    None => {
-                        // 新框：起点固定，终点跟随指针
-                        let x0 = sx;
-                        let y0 = sy;
-                        let x1 = ix;
-                        let y1 = iy;
-                        let (mut w, mut h) = ((x1 - x0).abs(), (y1 - y0).abs());
-                        if let Some(r) = ratio {
-                            h = w / r;
-                        }
-                        w = w.max(8.0);
-                        h = h.max(8.0);
-                        (x0.min(x1), y0.min(y1), w, h)
+                self.crop.rect = match d.handle {
+                    None => crop_new_rect(
+                        (d.start_rect.0, d.start_rect.1),
+                        (ix.clamp(0.0, iw), iy.clamp(0.0, ih)),
+                        ratio,
+                        iw,
+                        ih,
+                    ),
+                    Some(Handle::Move) => {
+                        let (sx, sy, sw, sh) = d.start_rect;
+                        let nx = sx + (ix - d.start_ptr.0);
+                        let ny = sy + (iy - d.start_ptr.1);
+                        (
+                            nx.clamp(0.0, (iw - sw).max(0.0)),
+                            ny.clamp(0.0, (ih - sh).max(0.0)),
+                            sw,
+                            sh,
+                        )
                     }
-                    Some(Handle::Move) => (sx + dx, sy + dy, sw, sh),
-                    Some(hd) => {
-                        let mut x = sx;
-                        let mut y = sy;
-                        let mut w = sw;
-                        let mut h = sh;
-                        let west = matches!(hd, Handle::W | Handle::Nw | Handle::Sw);
-                        let east = matches!(hd, Handle::E | Handle::Ne | Handle::Se);
-                        let north = matches!(hd, Handle::N | Handle::Nw | Handle::Ne);
-                        let south = matches!(hd, Handle::S | Handle::Se | Handle::Sw);
-                        if west {
-                            x = sx + dx;
-                            w = sw - dx;
-                        }
-                        if east {
-                            w = sw + dx;
-                        }
-                        if north {
-                            y = sy + dy;
-                            h = sh - dy;
-                        }
-                        if south {
-                            h = sh + dy;
-                        }
-                        if let Some(r) = ratio {
-                            if west || east {
-                                let nh = w / r;
-                                if north {
-                                    y = sy + sh - nh;
-                                }
-                                h = nh;
-                            } else {
-                                let nw = h * r;
-                                if west {
-                                    x = sx + sw - nw;
-                                }
-                                w = nw;
-                            }
-                        }
-                        (x, y, w.max(8.0), h.max(8.0))
-                    }
+                    Some(hd) => crop_resize_rect(
+                        d.start_rect,
+                        hd,
+                        ix - d.start_ptr.0,
+                        iy - d.start_ptr.1,
+                        ratio,
+                        iw,
+                        ih,
+                    ),
                 };
-                // 夹到图像范围内
-                let min_size = 8.0f32;
-                rect.2 = rect.2.min(iw).max(min_size);
-                rect.3 = rect.3.min(ih).max(min_size);
-                rect.0 = rect.0.max(0.0).min(iw - rect.2);
-                rect.1 = rect.1.max(0.0).min(ih - rect.3);
-                self.crop.rect = rect;
             }
         }
         if released {
             self.crop.drag = None;
+        }
+
+        // 光标样式：边 / 角缩放、框内移动、框外十字（拖动中保持对应样式）
+        if let Some(p) = ptr {
+            if canvas.contains(p) && !over_ui {
+                let icon = match self.crop.drag.and_then(|d| d.handle) {
+                    Some(hd) => crop_handle_cursor(hd),
+                    None => match self.crop_hit(p) {
+                        Some(hd) => crop_handle_cursor(hd),
+                        None => egui::CursorIcon::Crosshair,
+                    },
+                };
+                ui.ctx().set_cursor_icon(icon);
+            }
         }
 
         // 键盘微调：方向键移动 1px（Shift 10px）
@@ -1050,12 +1322,12 @@ impl App {
             p.line_segment([Pos2::new(fx, r.top()), Pos2::new(fx, r.bottom())], thin);
             p.line_segment([Pos2::new(r.left(), fy), Pos2::new(r.right(), fy)], thin);
         }
-        // 8 个方形手柄
+        // 8 个方形手柄（10px 方块，与 13px / 10px 的命中热区对应）
         for (_, (hx, hy)) in self.handle_points() {
             let c = self.img_to_screen(hx, hy);
-            let sq = Rect::from_center_size(c, Vec2::splat(8.0));
-            p.rect_filled(sq, Rounding::same(1.0), theme.handle_fill);
-            p.rect_stroke(sq, Rounding::same(1.0), Stroke::new(1.0, theme.handle_stroke));
+            let sq = Rect::from_center_size(c, Vec2::splat(10.0));
+            p.rect_filled(sq, Rounding::same(2.0), theme.handle_fill);
+            p.rect_stroke(sq, Rounding::same(2.0), Stroke::new(1.4, theme.handle_stroke));
         }
     }
 
@@ -1076,14 +1348,9 @@ impl App {
                 egui::Frame::none()
                     .fill(theme.bar)
                     .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(12.0))
-                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 6.0),
-                        blur: 18.0,
-                        spread: 0.0,
-                        color: theme.shadow,
-                    })
+                    .rounding(Rounding::same(R_SURF))
+                    .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+                    .shadow(surface_shadow(&theme))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
@@ -1091,7 +1358,7 @@ impl App {
                             for r in [Ratio::Free, Ratio::R1x1, Ratio::R4x3, Ratio::R16x9] {
                                 let sel = self.crop.ratio == r;
                                 let btn = egui::Button::new(
-                                    egui::RichText::new(r.label()).size(11.5).color(if sel {
+                                    egui::RichText::new(r.label()).size(12.0).color(if sel {
                                         theme.on_accent
                                     } else {
                                         theme.text
@@ -1099,8 +1366,8 @@ impl App {
                                 )
                                 .fill(if sel { theme.accent_fill } else { Color32::TRANSPARENT })
                                 .stroke(Stroke::new(1.0, if sel { theme.accent_fill } else { theme.border }))
-                                .rounding(Rounding::same(6.0))
-                                .min_size(Vec2::new(40.0, 26.0));
+                                .rounding(Rounding::same(R_CTRL))
+                                .min_size(Vec2::new(44.0, 28.0));
                                 if ui.add(btn).clicked() {
                                     set_ratio = Some(r);
                                 }
@@ -1137,32 +1404,10 @@ impl App {
                             ui.add_space(6.0);
                             sep(ui);
                             ui.add_space(6.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("取消").size(11.5).color(theme.text),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.0, theme.border))
-                                    .rounding(Rounding::same(6.0))
-                                    .min_size(Vec2::new(52.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            if btn_secondary(ui, "取消", &theme).clicked() {
                                 cancel = true;
                             }
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("保存副本").size(11.5).color(theme.on_accent),
-                                    )
-                                    .fill(theme.accent_fill)
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::same(6.0))
-                                    .min_size(Vec2::new(76.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            if btn_primary(ui, "保存副本", &theme).clicked() {
                                 save = true;
                             }
                         });
@@ -1286,14 +1531,18 @@ impl App {
     }
 
     /// 「保存副本」：先把裁切写进 op 栈，再打开另存为对话框。
+    /// 取整后再按当前图像尺寸兜底夹紧一次，保证写入的选区一定落在图内且宽高 ≥ 1。
     fn commit_crop_and_save(&mut self) {
+        let (iw, ih) = match &self.work {
+            Some(k) => (k.w, k.h),
+            None => return,
+        };
         let (x, y, w, h) = self.crop.rect;
-        self.push_op(Op::Crop {
-            x: x.round().max(0.0) as u32,
-            y: y.round().max(0.0) as u32,
-            w: w.round().max(1.0) as u32,
-            h: h.round().max(1.0) as u32,
-        });
+        let x0 = (x.round() as i64).clamp(0, iw.saturating_sub(1) as i64) as u32;
+        let y0 = (y.round() as i64).clamp(0, ih.saturating_sub(1) as i64) as u32;
+        let w0 = (w.round() as i64).clamp(1, (iw - x0) as i64) as u32;
+        let h0 = (h.round() as i64).clamp(1, (ih - y0) as i64) as u32;
+        self.push_op(Op::Crop { x: x0, y: y0, w: w0, h: h0 });
         self.mode = Mode::View;
         self.open_saveas();
     }
@@ -1339,22 +1588,24 @@ impl App {
 
         egui::Area::new(egui::Id::new("resize_card"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(theme.bar)
                     .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(12.0))
+                    .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(18.0, 14.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 8.0),
-                        blur: 22.0,
-                        spread: 0.0,
-                        color: theme.shadow,
-                    })
+                    .shadow(surface_shadow(&theme))
                     .show(ui, |ui| {
                         ui.set_width(420.0);
-                        ui.label(egui::RichText::new("修改尺寸").size(14.0).strong().color(theme.text));
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("修改尺寸").size(14.0).strong().color(theme.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if dialog_close_btn(ui, &theme) {
+                                    close = true;
+                                }
+                            });
+                        });
                         ui.add_space(10.0);
 
                         ui.horizontal(|ui| {
@@ -1418,31 +1669,11 @@ impl App {
                         );
                         ui.add_space(10.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("另存为…").size(11.5).color(theme.on_accent),
-                                    )
-                                    .fill(theme.accent_fill)
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::same(6.0))
-                                    .min_size(Vec2::new(84.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            if btn_primary(ui, "另存为…", &theme).clicked() {
                                 go_save = true;
                             }
-                            ui.add_space(8.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("取消").size(11.5).color(theme.text))
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::new(1.0, theme.border))
-                                        .rounding(Rounding::same(6.0))
-                                        .min_size(Vec2::new(64.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            ui.add_space(4.0);
+                            if btn_secondary(ui, "取消", &theme).clicked() {
                                 close = true;
                             }
                         });
@@ -1514,22 +1745,24 @@ impl App {
 
         egui::Area::new(egui::Id::new("save_card"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(theme.bar)
                     .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(12.0))
+                    .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(18.0, 14.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 8.0),
-                        blur: 22.0,
-                        spread: 0.0,
-                        color: theme.shadow,
-                    })
+                    .shadow(surface_shadow(&theme))
                     .show(ui, |ui| {
                         ui.set_width(460.0);
-                        ui.label(egui::RichText::new("另存为").size(14.0).strong().color(theme.text));
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("另存为").size(14.0).strong().color(theme.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if dialog_close_btn(ui, &theme) {
+                                    close = true;
+                                }
+                            });
+                        });
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("只写新文件，永不覆盖原图；动图只导出首帧。")
@@ -1610,31 +1843,11 @@ impl App {
                         );
                         ui.add_space(10.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("保存").size(11.5).color(theme.on_accent),
-                                    )
-                                    .fill(theme.accent_fill)
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::same(6.0))
-                                    .min_size(Vec2::new(76.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            if btn_primary(ui, "保存", &theme).clicked() {
                                 do_save = true;
                             }
-                            ui.add_space(8.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("取消").size(11.5).color(theme.text))
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::new(1.0, theme.border))
-                                        .rounding(Rounding::same(6.0))
-                                        .min_size(Vec2::new(64.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            ui.add_space(4.0);
+                            if btn_secondary(ui, "取消", &theme).clicked() {
                                 close = true;
                             }
                         });
@@ -1721,6 +1934,8 @@ impl App {
         let theme = self.theme;
         let icon_tex = self.pick_icon_tex(16.0, ctx.pixels_per_point()).cloned();
         let mut toggle_max = false;
+        let mut toggle_fs = false;
+        let mut open_settings = false;
         egui::TopBottomPanel::top("titlebar")
             .exact_height(TITLE_H)
             .frame(egui::Frame::none().fill(theme.bg).inner_margin(egui::Margin::symmetric(8.0, 0.0)))
@@ -1771,6 +1986,18 @@ impl App {
                         if win_btn(ui, WinGlyph::Min, &theme, false).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
+                        // 全屏（窗口按钮组内，图标随状态切换）与设置齿轮（在窗口按钮左边）
+                        let fs_tip = if self.fullscreen { "退出全屏" } else { "全屏" };
+                        if title_icon_btn(ui, TitleIcon::Fullscreen, &theme, self.fullscreen, fs_tip)
+                            .clicked()
+                        {
+                            toggle_fs = true;
+                        }
+                        if title_icon_btn(ui, TitleIcon::Gear, &theme, self.show_settings, "设置")
+                            .clicked()
+                        {
+                            open_settings = true;
+                        }
                         let drag = ui.allocate_response(
                             ui.available_size_before_wrap(),
                             Sense::click_and_drag(),
@@ -1794,6 +2021,24 @@ impl App {
             self.maximized = !self.maximized;
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
         }
+        if toggle_fs {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        if open_settings {
+            if self.show_settings {
+                self.show_settings = false;
+            } else {
+                self.show_settings = true;
+                self.close_transient_popups();
+            }
+        }
+    }
+
+    /// 打开设置弹窗时收起其它临时层（右键菜单 / 画廊）。
+    fn close_transient_popups(&mut self) {
+        self.ctx_menu = None;
+        self.show_thumbs = false;
     }
 
     // ---------------- 画布 ----------------
@@ -1807,7 +2052,20 @@ impl App {
                 self.canvas = rect;
                 let resp = ui.allocate_rect(rect, Sense::click_and_drag());
 
-                if resp.hovered() {
+                // 超窗时右下角的小地图（鸟瞰图）：先算好矩形，命中它时画布不做平移 / 缩放 / 点击
+                let doc_for_mm = self.doc.clone();
+                let mm = match &doc_for_mm {
+                    Some(d) if self.minimap_visible(rect, d) => {
+                        Some(minimap_layout(rect, d.width, d.height))
+                    }
+                    _ => None,
+                };
+                let over_mm = match (ui.input(|i| i.pointer.interact_pos()), mm) {
+                    (Some(p), Some((box_rect, _))) => box_rect.contains(p),
+                    _ => false,
+                };
+
+                if resp.hovered() && !over_mm {
                     let (scroll, pos) =
                         ui.input(|i| (i.smooth_scroll_delta.y, i.pointer.hover_pos()));
                     if scroll.abs() > 0.1 {
@@ -1816,7 +2074,10 @@ impl App {
                     }
                 }
                 // 裁切模式下画布不做平移（拖动留给裁切框），其余模式照常
-                if self.mode == Mode::View && resp.dragged_by(egui::PointerButton::Primary) {
+                if self.mode == Mode::View
+                    && !over_mm
+                    && resp.dragged_by(egui::PointerButton::Primary)
+                {
                     let d = resp.drag_delta();
                     self.cam.offset[0] += d.x;
                     self.cam.offset[1] += d.y;
@@ -1830,19 +2091,24 @@ impl App {
                 // 单击 / 双击判定：不依赖 egui 的 double_clicked()（它按全局连击计数，
                 // 慢速连点、或先点按钮再点画布都会被判成双击），改为自建
                 // 「同一位置 ±6px 且间隔 <0.35s」判定，单击绝不触发缩放模式切换。
-                if resp.clicked() {
+                if resp.clicked() && !over_mm {
                     if let Some(pos) = resp.interact_pointer_pos() {
-                        let now = Instant::now();
-                        let is_dbl = match self.last_click {
-                            Some((t0, p0)) => {
-                                t0.elapsed().as_secs_f32() < 0.35 && (pos - p0).length() <= 6.0
-                            }
-                            None => false,
-                        };
-                        self.last_click = if is_dbl { None } else { Some((now, pos)) };
-                        if is_dbl {
-                            if let Some(d) = &self.doc {
-                                self.cam = Camera::fit(d.width, d.height, self.fit_area());
+                        // 缩略图画廊打开时，点画布空白处 = 收起画廊
+                        if self.show_thumbs {
+                            self.show_thumbs = false;
+                        } else {
+                            let now = Instant::now();
+                            let is_dbl = match self.last_click {
+                                Some((t0, p0)) => {
+                                    t0.elapsed().as_secs_f32() < 0.35 && (pos - p0).length() <= 6.0
+                                }
+                                None => false,
+                            };
+                            self.last_click = if is_dbl { None } else { Some((now, pos)) };
+                            if is_dbl {
+                                if let Some(d) = &self.doc {
+                                    self.cam = Camera::fit(d.width, d.height, self.fit_area());
+                                }
                             }
                         }
                     }
@@ -1884,37 +2150,15 @@ impl App {
                         self.zoom_to(1.0);
                     }
                 }
-                // Tab 唤出缩略图：egui 默认把 Tab 当焦点导航键，key_pressed(Tab) 在有焦点链
-                // 时会被 consume，部分输入法也会抢走；这里直接扫原始事件（不受 consume 影响），
-                // 并给出 Space 备用键。Ctrl+Tab 同样命中（部分笔记本 Fn 组合会改键）。
-                if !self.typing() && !self.show_thumbs {
-                    let (hit, space) = ui.input(|i| {
-                        let mut hit = false;
-                        let mut space = false;
-                        for ev in &i.events {
-                            if let egui::Event::Key {
-                                key,
-                                pressed: true,
-                                repeat: false,
-                                modifiers,
-                                ..
-                            } = ev
-                            {
-                                match key {
-                                    egui::Key::Tab => hit = true,
-                                    egui::Key::Space if !modifiers.any() => space = true,
-                                    _ => {}
-                                }
-                            }
-                        }
-                        (hit, space)
-                    });
-                    if hit || space {
-                        // 把残留焦点交还，避免之后 Tab 继续在控件间跳转导致行为飘忽
-                        if let Some(id) = ctx.memory(|m| m.focused()) {
-                            ctx.memory_mut(|m| m.surrender_focus(id));
-                        }
-                        self.toggle_thumbs(ctx);
+                // Ctrl+O：弹系统文件选择框打开图片（与空态「打开图片」按钮同一入口）
+                if !self.typing()
+                    && !self.show_thumbs
+                    && !self.show_settings
+                    && self.mode == Mode::View
+                    && ui.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::O))
+                {
+                    if let Some(p) = crate::system::pick_image_file(ctx) {
+                        self.open_path(p);
                     }
                 }
 
@@ -1975,8 +2219,8 @@ impl App {
                             egui_wgpu::Callback::new_paint_callback(rect, cb).into(),
                         ));
                     }
-                    // 图片边界线（在图像之上）：只画落在画布内的那几条边，1 物理像素，不随缩放变粗
-                    paint_image_border(ui.painter(), rect, disp, ppp, theme.img_line, theme.img_halo);
+                    // 图片边界：柔和多层投影 + 1 物理像素细边线（在图像之上）
+                    paint_image_border(ui.painter(), rect, disp, ppp, &theme);
                     if self.full_quality_at.is_none() && ready {
                         self.full_quality_at = Some(Instant::now());
                     }
@@ -1991,22 +2235,76 @@ impl App {
                     if self.worker.as_ref().map(|w| w.inflight_count() > 0).unwrap_or(false) {
                         ctx.request_repaint();
                     }
+                    // 超窗小地图（鸟瞰）：整图缩略 + 当前视口矩形，可拖动定位
+                    if let Some((box_rect, img_rect)) = mm {
+                        self.minimap_ui(ui, ctx, rect, &doc, box_rect, img_rect);
+                    }
                     if self.mode == Mode::Crop {
                         self.crop_interact(ui);
                     }
-                } else {
-                    let msg = if self.load_rx.is_some() {
-                        "正在打开…"
-                    } else {
-                        "拖入图片，或按 Tab 调出缩略图"
-                    };
+                } else if self.load_rx.is_some() {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        msg,
+                        "正在打开…",
                         FontId::proportional(14.0),
                         theme.text_dim,
                     );
+                } else {
+                    // 空态：居中「打开图片」主按钮（点击弹系统文件选择框）+ 功能提示
+                    let bw = 136.0;
+                    let bh = 40.0;
+                    let btn_rect = Rect::from_center_size(
+                        rect.center() + Vec2::new(0.0, -12.0),
+                        Vec2::new(bw, bh),
+                    );
+                    if let Some((box_rect, _)) = mm {
+                        let _ = box_rect;
+                    }
+                    let br = ui.interact(btn_rect, ui.id().with("empty_open_btn"), Sense::click());
+                    if br.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let fill = if br.is_pointer_button_down_on() {
+                        mix_color(theme.accent_fill, Color32::BLACK, 0.10)
+                    } else if br.hovered() {
+                        mix_color(theme.accent_fill, Color32::WHITE, 0.12)
+                    } else {
+                        theme.accent_fill
+                    };
+                    ui.painter().rect_filled(btn_rect, Rounding::same(9.0), fill);
+                    // 图标（相框）+ 文字
+                    let ts = ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            "打开图片".to_owned(),
+                            FontId::proportional(14.0),
+                            theme.on_accent,
+                        )
+                    });
+                    let content_w = 16.0 + 7.0 + ts.size().x;
+                    let start_x = btn_rect.center().x - content_w * 0.5;
+                    paint_icon_open(
+                        ui.painter(),
+                        Pos2::new(start_x + 8.0, btn_rect.center().y),
+                        theme.on_accent,
+                    );
+                    ui.painter().galley(
+                        Pos2::new(start_x + 23.0, btn_rect.center().y - ts.size().y * 0.5),
+                        ts,
+                        theme.on_accent,
+                    );
+                    ui.painter().text(
+                        Pos2::new(btn_rect.center().x, btn_rect.bottom() + 22.0),
+                        Align2::CENTER_CENTER,
+                        "或将图片拖到窗口中打开",
+                        FontId::proportional(12.0),
+                        theme.text_dim,
+                    );
+                    if br.clicked() {
+                        if let Some(p) = crate::system::pick_image_file(ctx) {
+                            self.open_path(p);
+                        }
+                    }
                 }
 
                 if let Some(f) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
@@ -2016,14 +2314,94 @@ impl App {
             });
     }
 
-    /// 是否正在文本输入（只有这些地方该让键盘快捷键退让）。
-    /// 之前用 `ctx.wants_keyboard_input()` 做门禁，只要任何控件拿到焦点就会把
-    /// Tab / 方向键全部吞掉，这正是「按 Tab 唤不出缩略图」的根因。
-    fn typing(&self) -> bool {
-        self.show_settings
-            || self.resize_dlg.is_some()
-            || self.save_dlg.is_some()
-            || self.confirm_delete.is_some()
+    /// 小地图是否显示：看图模式、有图、没弹窗/浮层，且图像显示尺寸超出画布。
+    fn minimap_visible(&self, canvas: Rect, doc: &Arc<Doc>) -> bool {
+        if self.show_thumbs || self.show_settings || self.mode != Mode::View {
+            return false;
+        }
+        if self.resize_dlg.is_some() || self.save_dlg.is_some() || self.confirm_delete.is_some() {
+            return false;
+        }
+        if self.wizard.is_some() {
+            return false;
+        }
+        let dw = doc.width as f32 * self.cam.zoom;
+        let dh = doc.height as f32 * self.cam.zoom;
+        dw > canvas.width() + 1.0 || dh > canvas.height() + 1.0
+    }
+
+    /// 超窗小地图：角落显示整图缩略 + 当前视口矩形；点击/拖动把该位置移到画布中心。
+    fn minimap_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        canvas: Rect,
+        doc: &Arc<Doc>,
+        box_rect: Rect,
+        img_rect: Rect,
+    ) {
+        let theme = self.theme;
+        if self.minimap.is_none() {
+            self.minimap = Some(make_minimap_texture(ctx, doc));
+        }
+        let mm_resp = ui.interact(box_rect, ui.id().with("minimap"), Sense::click_and_drag());
+        if mm_resp.hovered() || mm_resp.dragged() {
+            ctx.set_cursor_icon(if mm_resp.dragged() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        }
+        let p = ui.painter().with_clip_rect(canvas);
+        // 面板：与右键菜单/弹窗同一套「表面」语言（bar 底 + 1px border + 柔和阴影 + 圆角）
+        p.rect_filled(
+            box_rect.expand(1.0),
+            Rounding::same(9.0),
+            theme.shadow,
+        );
+        p.rect_filled(box_rect, Rounding::same(8.0), theme.bar);
+        p.rect_stroke(box_rect, Rounding::same(8.0), Stroke::new(1.0, theme.border));
+        if let Some(tex) = &self.minimap {
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            p.image(tex.id(), img_rect, uv, Color32::WHITE);
+        }
+        // 缩略图外沿细线
+        p.rect_stroke(
+            img_rect.expand(0.5),
+            Rounding::ZERO,
+            Stroke::new(1.0, theme.border.gamma_multiply(0.8)),
+        );
+        // 当前视口在整图上的位置
+        let z = self.cam.zoom.max(1e-6);
+        let vx0 = (-self.cam.offset[0] / z).clamp(0.0, doc.width as f32);
+        let vy0 = (-self.cam.offset[1] / z).clamp(0.0, doc.height as f32);
+        let vx1 = ((canvas.width() - self.cam.offset[0]) / z).clamp(0.0, doc.width as f32);
+        let vy1 = ((canvas.height() - self.cam.offset[1]) / z).clamp(0.0, doc.height as f32);
+        let sx = img_rect.width() / doc.width as f32;
+        let sy = img_rect.height() / doc.height as f32;
+        let v = Rect::from_min_max(
+            Pos2::new(img_rect.left() + vx0 * sx, img_rect.top() + vy0 * sy),
+            Pos2::new(img_rect.left() + vx1 * sx, img_rect.top() + vy1 * sy),
+        );
+        let v = v.intersect(img_rect);
+        if v.width() > 0.5 && v.height() > 0.5 {
+            // 视口矩形：外侧深色衬边 + 内侧白色亮框 + 半透明填充，任何底图上都清晰可辨
+            p.rect_filled(v, Rounding::same(1.5), Color32::from_white_alpha(46));
+            p.rect_stroke(v.expand(0.8), Rounding::same(2.0), Stroke::new(2.2, Color32::from_black_alpha(150)));
+            p.rect_stroke(v, Rounding::same(1.5), Stroke::new(1.4, Color32::from_white_alpha(245)));
+        }
+        if mm_resp.dragged() || mm_resp.clicked() {
+            if let Some(pos) = mm_resp.interact_pointer_pos() {
+                let ix = ((pos.x - img_rect.left()) / img_rect.width()).clamp(0.0, 1.0) as f32
+                    * doc.width as f32;
+                let iy = ((pos.y - img_rect.top()) / img_rect.height()).clamp(0.0, 1.0) as f32
+                    * doc.height as f32;
+                // 让该点落在画布中心
+                self.cam.offset[0] = canvas.width() * 0.5 - ix * self.cam.zoom;
+                self.cam.offset[1] = canvas.height() * 0.5 - iy * self.cam.zoom;
+                ctx.request_repaint();
+            }
+        }
     }
 
     /// 右键菜单是否允许弹出：看图模式、有图、没有弹窗 / 浮层 / 引导。
@@ -2038,12 +2416,77 @@ impl App {
             && self.wizard.is_none()
     }
 
-    fn toggle_thumbs(&mut self, ctx: &egui::Context) {
-        self.show_thumbs = !self.show_thumbs;
-        self.thumbs_fresh = self.show_thumbs;
-        if self.show_thumbs {
-            self.thumb_sel = self.index;
-            self.start_thumbs(ctx);
+    /// 是否正在文本输入（只有这些地方该让键盘快捷键退让）。
+    /// 之前用 `ctx.wants_keyboard_input()` 做门禁，只要任何控件拿到焦点就会把
+    /// Tab / 方向键全部吞掉，这正是「按 Tab 唤不出缩略图」的根因。
+    fn typing(&self) -> bool {
+        self.show_settings
+            || self.resize_dlg.is_some()
+            || self.save_dlg.is_some()
+            || self.confirm_delete.is_some()
+    }
+
+    /// 打开底部缩略图画廊（当前项高亮，按需解码可见范围）。
+    fn open_gallery(&mut self, ctx: &egui::Context) {
+        self.show_thumbs = true;
+        self.thumb_sel = self.index.min(self.files.len().saturating_sub(1));
+        self.start_thumbs(ctx);
+    }
+
+    /// Tab / Space 的缩略图画廊开关（直接扫原始事件，不受 egui 焦点导航 consume 影响）：
+    /// - 按住 Tab：按下即显示，按住期间一直显示，松开即隐藏；按得短（<400ms）等同点按，保留展示
+    /// - 点按 Tab：已显示时再点按一次收起
+    /// - Space：点按切换
+    fn tab_keys(&mut self, ctx: &egui::Context) {
+        if self.typing() || self.files.is_empty() || self.mode == Mode::Crop {
+            return;
+        }
+        let (tab_pressed, tab_released, space_pressed, still_down) = ctx.input(|i| {
+            let mut tp = false;
+            let mut tr = false;
+            let mut sp = false;
+            for ev in &i.events {
+                if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = ev {
+                    match key {
+                        egui::Key::Tab if *pressed && !*repeat => tp = true,
+                        egui::Key::Tab if !*pressed => tr = true,
+                        egui::Key::Space if *pressed && !*repeat && !modifiers.any() => sp = true,
+                        _ => {}
+                    }
+                }
+            }
+            let injected_hold = crate::TAB_HOLD_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
+            (tp, tr, sp, (i.focused && i.keys_down.contains(&egui::Key::Tab)) || injected_hold)
+        });
+        if tab_pressed {
+            // 把残留焦点交还，避免 Tab 之后继续在控件间跳转
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            let was = self.show_thumbs;
+            self.tab_hold = Some((Instant::now(), was));
+            if !was {
+                self.open_gallery(ctx);
+            } else {
+                self.thumb_sel = self.index.min(self.files.len().saturating_sub(1));
+            }
+        }
+        if let Some((t0, was)) = self.tab_hold {
+            if tab_released || !still_down {
+                self.tab_hold = None;
+                let is_tap = t0.elapsed().as_millis() < 400;
+                // 原本已显示（点按切换）→ 收起；原本隐藏：点按 → 保留展示，长按松手 → 收起
+                if was || !is_tap {
+                    self.show_thumbs = false;
+                }
+            }
+        }
+        if space_pressed {
+            if self.show_thumbs {
+                self.show_thumbs = false;
+            } else {
+                self.open_gallery(ctx);
+            }
         }
     }
 
@@ -2116,8 +2559,8 @@ impl App {
 
     // ---------------- 浮动工具条 + 状态行 ----------------
     fn toolbar(&mut self, ctx: &egui::Context) {
-        // 设置页占满内容区时，浮动工具条与状态行让位
-        if self.show_settings {
+        // 设置弹窗 / 缩略图画廊 / 各类对话框出现时，浮动工具条与状态行让位
+        if self.show_settings || self.show_thumbs {
             return;
         }
         // 裁切模式：工具全部收进同一条居中工具条
@@ -2131,7 +2574,7 @@ impl App {
         }
         let theme = self.theme;
         let has_doc = self.doc.is_some();
-        let items: [ToolItem; 9] = [
+        let items: [ToolItem; 8] = [
             ToolItem { act: Act::Fit, icon: Icon::Fit, label: "适应窗口", hint: "适应窗口（0）", enabled: has_doc },
             ToolItem { act: Act::OneToOne, icon: Icon::Ratio, label: "1:1", hint: "1:1（1）", enabled: has_doc },
             ToolItem { act: Act::Rotate, icon: Icon::Rotate, label: "旋转", hint: "顺时针旋转 90°（Ctrl+Z 可撤销）", enabled: has_doc },
@@ -2140,12 +2583,11 @@ impl App {
             ToolItem { act: Act::Resize, icon: Icon::Resize, label: "改尺寸", hint: "修改尺寸", enabled: has_doc },
             ToolItem { act: Act::SaveAs, icon: Icon::SaveAs, label: "另存为", hint: "另存为（永不覆盖原图）", enabled: has_doc },
             ToolItem { act: Act::Slideshow, icon: Icon::Play, label: "幻灯片", hint: "幻灯片", enabled: false },
-            ToolItem { act: Act::Settings, icon: Icon::Gear, label: "设置", hint: "设置", enabled: true },
         ];
 
         let avail = (ctx.screen_rect().width() - 32.0).max(120.0);
-        let full_w = 9.0 * 50.0 + 20.0;
-        let icon_w = 9.0 * 38.0 + 20.0;
+        let full_w = 8.0 * 50.0 + 20.0;
+        let icon_w = 8.0 * 38.0 + 20.0;
         let labels = avail >= full_w;
         let overflow = avail < icon_w;
 
@@ -2158,17 +2600,8 @@ impl App {
             .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -bottom_gap))
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(theme.bar)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(12.0))
-                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 6.0),
-                        blur: 18.0,
-                        spread: 0.0,
-                        color: theme.shadow,
-                    })
+                surface_frame(&theme, R_SURF)
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
@@ -2218,7 +2651,6 @@ impl App {
                     }
                 }
                 Act::OneToOne => self.zoom_to(1.0),
-                Act::Settings => self.show_settings = true,
                 Act::Rotate => {
                     self.push_op(Op::RotateCw);
                 }
@@ -2238,7 +2670,7 @@ impl App {
         }
     }
 
-    // ---------------- 设置（左侧分类 + 右侧内容 + 底部按钮） ----------------
+    // ---------------- 设置（独立居中弹窗：左侧分类 + 右侧内容 + 底部按钮） ----------------
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
             return;
@@ -2246,150 +2678,192 @@ impl App {
         const CATS: [&str; 5] = ["常规", "文件关联", "外观", "插件", "快捷键"];
         let theme = self.theme;
         let screen = ctx.screen_rect();
-        let page_pos = Pos2::new(screen.left(), screen.top() + TITLE_H);
-        let page_size = Vec2::new(screen.width(), (screen.height() - TITLE_H).max(200.0));
-        let mut open = true;
+        // 紧凑弹窗：宽不超过 760、高不超过 560，小窗口时按屏幕留边缩放
+        let w = (screen.width() * 0.74).min(760.0).max(360.0).min(screen.width() - 40.0);
+        let h = (screen.height() * 0.68).min(560.0).max(320.0).min(screen.height() - 40.0);
+        let header_h = 46.0;
+        let footer_h = 52.0;
+        let side_w = 136.0;
         let mut close = false;
         let mut reset = false;
-        egui::Window::new("设置页")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_pos(page_pos)
-            .fixed_size(page_size)
-            .frame(
-                egui::Frame::none()
-                    .fill(theme.bg)
-                    .inner_margin(egui::Margin::symmetric(0.0, 0.0)),
-            )
+
+        // 遮罩：点击弹窗外部关闭
+        egui::Area::new(egui::Id::new("settings_scrim"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                // 页头
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    match self.pick_icon_tex(16.0, ui.ctx().pixels_per_point()).cloned() {
-                        Some(t) => {
-                            ui.painter().image(
-                                t.id(),
-                                ir,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        }
-                        None => paint_app_icon(ui.painter(), ir, &theme),
-                    }
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("设置")
-                            .size(13.0)
-                            .strong()
-                            .color(theme.text),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(8.0);
-                        if win_btn(ui, WinGlyph::Close, &theme, false).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                let _hline = |ui: &mut egui::Ui| {
-                    let r = ui.available_rect_before_wrap();
-                    let y = r.top();
-                    let line = Rect::from_min_size(
-                        Pos2::new(r.left(), y),
-                        Vec2::new(r.width(), 1.0),
-                    );
-                    ui.painter().rect_filled(line, Rounding::ZERO, theme.border);
-                    ui.add_space(1.0);
-                };
-                _hline(ui);
+                let r = ui.allocate_response(screen.size(), Sense::click());
+                if r.clicked() {
+                    close = true;
+                }
+                ui.painter().rect_filled(screen, Rounding::ZERO, theme.scrim);
+            });
 
-                // 主体：左侧分类 + 右侧内容
-                let body_h = (page_size.y - 60.0 - BOTTOM_H).max(160.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(12.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(96.0);
-                        ui.add_space(8.0);
-                        for (i, name) in CATS.iter().enumerate() {
-                            let sel = self.settings_cat == i;
-                            let btn = egui::Button::new(
-                                egui::RichText::new(*name).size(12.5).color(if sel {
-                                    theme.accent_text
-                                } else {
-                                    theme.text
-                                }),
-                            )
-                            .fill(if sel { theme.hover } else { Color32::TRANSPARENT })
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(6.0))
-                            .min_size(Vec2::new(96.0, 26.0));
-                            if ui.add(btn).clicked() {
-                                self.settings_cat = i;
-                            }
-                            ui.add_space(2.0);
-                        }
-                    });
-                    let (vr, _) =
-                        ui.allocate_exact_size(Vec2::new(1.0, body_h), Sense::hover());
-                    ui.painter().rect_filled(vr, Rounding::ZERO, theme.border);
-                    ui.add_space(16.0);
-                    ui.vertical(|ui| {
-                        ui.set_width((page_size.x - 150.0).max(300.0));
-                        egui::ScrollArea::vertical()
-                            .max_height(body_h)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.add_space(8.0);
-                                match self.settings_cat {
-                                    0 => self.cat_general(ui),
-                                    1 => self.assoc_section(ui),
-                                    2 => self.cat_appearance(ui),
-                                    3 => self.cat_plugins(ui),
-                                    _ => cat_shortcuts(ui, &theme),
+        egui::Area::new(egui::Id::new("settings_modal"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                surface_frame(&theme, R_SURF)
+                    .inner_margin(egui::Margin::same(0.0))
+                    .show(ui, |ui| {
+                        ui.set_width(w);
+                        ui.set_height(h);
+                        // 页头
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(w, header_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add_space(18.0);
+                                let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                match self.pick_icon_tex(16.0, ui.ctx().pixels_per_point()).cloned() {
+                                    Some(t) => {
+                                        ui.painter().image(
+                                            t.id(),
+                                            ir,
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            Color32::WHITE,
+                                        );
+                                    }
+                                    None => paint_app_icon(ui.painter(), ir, &theme),
                                 }
-                                ui.add_space(12.0);
-                            });
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new("设置")
+                                        .size(14.0)
+                                        .strong()
+                                        .color(theme.text),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add_space(12.0);
+                                        if dialog_close_btn(ui, &theme) {
+                                            close = true;
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                        // 页头分割线
+                        let sr = ui.available_rect_before_wrap();
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(sr.min, Vec2::new(w, 1.0)),
+                            Rounding::ZERO,
+                            theme.border,
+                        );
+                        // 主体：左分类 + 右内容
+                        let body_h = (h - header_h - footer_h - 1.0).max(120.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(w, body_h),
+                            egui::Layout::left_to_right(egui::Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(side_w, body_h),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.add_space(10.0);
+                                        for (i, name) in CATS.iter().enumerate() {
+                                            let sel = self.settings_cat == i;
+                                            let (r, resp) = ui.allocate_exact_size(
+                                                Vec2::new(side_w, 32.0),
+                                                Sense::click(),
+                                            );
+                                            if resp.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            if sel {
+                                                ui.painter().rect_filled(
+                                                    Rect::from_min_size(
+                                                        Pos2::new(r.left() + 8.0, r.top() + 2.0),
+                                                        Vec2::new(side_w - 16.0, r.height() - 4.0),
+                                                    ),
+                                                    Rounding::same(R_ITEM),
+                                                    theme.hover,
+                                                );
+                                                // 左侧 3px 强调条
+                                                ui.painter().rect_filled(
+                                                    Rect::from_min_size(
+                                                        Pos2::new(r.left() + 8.0, r.top() + 8.0),
+                                                        Vec2::new(3.0, r.height() - 16.0),
+                                                    ),
+                                                    Rounding::same(1.5),
+                                                    theme.accent,
+                                                );
+                                            }
+                                            ui.painter().text(
+                                                Pos2::new(r.left() + 22.0, r.center().y),
+                                                Align2::LEFT_CENTER,
+                                                *name,
+                                                FontId::proportional(12.5),
+                                                if sel { theme.accent_text } else { theme.text },
+                                            );
+                                            if resp.clicked() {
+                                                self.settings_cat = i;
+                                            }
+                                        }
+                                    },
+                                );
+                                // 竖向分割线
+                                let (vr, _) = ui.allocate_exact_size(
+                                    Vec2::new(1.0, body_h),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect_filled(vr, Rounding::ZERO, theme.border);
+                                // 内容区
+                                let content_w = (w - side_w - 1.0).max(200.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(content_w, body_h),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        egui::Frame::none()
+                                            .inner_margin(egui::Margin::symmetric(20.0, 0.0))
+                                            .show(ui, |ui| {
+                                                ui.set_width((content_w - 40.0).max(120.0));
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("settings_scroll")
+                                                    .max_height(body_h)
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        ui.add_space(12.0);
+                                                        match self.settings_cat {
+                                                            0 => self.cat_general(ui),
+                                                            1 => self.assoc_section(ui),
+                                                            2 => self.cat_appearance(ui),
+                                                            3 => self.cat_plugins(ui),
+                                                            _ => cat_shortcuts(ui, &theme),
+                                                        }
+                                                        ui.add_space(14.0);
+                                                    });
+                                            });
+                                    },
+                                );
+                            },
+                        );
+                        // 底部操作栏
+                        let fr = ui.available_rect_before_wrap();
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(fr.min, Vec2::new(w, 1.0)),
+                            Rounding::ZERO,
+                            theme.border,
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(w, footer_h),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.add_space(16.0);
+                                if btn_primary(ui, "完成", &theme).clicked() {
+                                    close = true;
+                                }
+                                ui.add_space(8.0);
+                                if btn_secondary(ui, "恢复默认", &theme).clicked() {
+                                    reset = true;
+                                }
+                            },
+                        );
                     });
-                });
-
-                // 底部操作栏：右对齐，主按钮在最右
-                let _ = &theme.border;
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    let r = ui.available_rect_before_wrap();
-                    let line =
-                        Rect::from_min_size(r.min, Vec2::new(r.width() - 12.0, 1.0));
-                    ui.painter().rect_filled(line, Rounding::ZERO, theme.border);
-                });
-                ui.allocate_ui_with_layout(
-                    Vec2::new(page_size.x, BOTTOM_H),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        ui.add_space(14.0);
-                        let done = egui::Button::new(
-                            egui::RichText::new("完成").color(theme.accent_text),
-                        )
-                        .fill(theme.hover)
-                        .stroke(Stroke::new(1.0, theme.accent_text))
-                        .rounding(Rounding::same(6.0))
-                        .min_size(Vec2::new(76.0, 28.0));
-                        if ui.add(done).clicked() {
-                            close = true;
-                        }
-                        ui.add_space(8.0);
-                        let back = egui::Button::new(egui::RichText::new("恢复默认").color(theme.text))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::new(1.0, theme.border))
-                            .rounding(Rounding::same(6.0))
-                            .min_size(Vec2::new(84.0, 28.0));
-                        if ui.add(back).clicked() {
-                            reset = true;
-                        }
-                    },
-                );
             });
         if reset {
             let theme_str = self.settings.theme_str.clone();
@@ -2400,7 +2874,7 @@ impl App {
             self.theme = Theme::of(ThemeMode::parse(&self.settings.theme_str));
             self.theme.apply(ctx);
         }
-        if close || !open {
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_settings = false;
         }
     }
@@ -2687,19 +3161,14 @@ impl App {
             });
         egui::Area::new(egui::Id::new("wizard_card"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(theme.bar)
                     .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(12.0))
+                    .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(18.0, 16.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 8.0),
-                        blur: 22.0,
-                        spread: 0.0,
-                        color: theme.shadow,
-                    })
+                    .shadow(surface_shadow(&theme))
                     .show(ui, |ui| {
                 ui.set_width(430.0);
                 let head = |ui: &mut egui::Ui, s: &str| {
@@ -2752,13 +3221,7 @@ impl App {
                             .color(theme.text),
                         );
                         ui.add_space(8.0);
-                        let b = egui::Button::new(
-                            egui::RichText::new("立即设置…").size(12.0).color(theme.text),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0, theme.border))
-                        .rounding(Rounding::same(6.0));
-                        if ui.add(b).clicked() {
+                        if btn_secondary(ui, "立即设置…", &theme).clicked() {
                             self.launch_assoc_dialog();
                         }
                     }
@@ -2783,37 +3246,43 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let last = step >= 2;
                     let main_label = if last { "开始使用" } else { "下一步" };
-                    let main = egui::Button::new(
-                        egui::RichText::new(main_label)
-                            .size(12.0)
-                            .color(theme.on_accent),
-                    )
-                    .fill(theme.accent_fill)
-                    .stroke(Stroke::NONE)
-                    .rounding(Rounding::same(6.0))
-                    .min_size(Vec2::new(78.0, 28.0));
-                    if ui.add(main).clicked() {
+                    if btn_primary(ui, main_label, &theme).clicked() {
                         if last {
                             finish = true;
                         } else {
                             next = true;
                         }
                     }
-                    let ghost = |label: &str| {
-                        egui::Button::new(
-                            egui::RichText::new(label.to_owned())
-                                .size(12.0)
-                                .color(theme.text_dim),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE)
-                        .rounding(Rounding::same(6.0))
-                        .min_size(Vec2::new(64.0, 28.0))
+                    ui.add_space(4.0);
+                    let ghost = |ui: &mut egui::Ui, label: &str| -> bool {
+                        let galley = ui.fonts(|f| {
+                            f.layout_no_wrap(
+                                label.to_owned(),
+                                FontId::proportional(12.5),
+                                theme.text_dim,
+                            )
+                        });
+                        let w = (galley.size().x + 24.0).max(64.0);
+                        let (r, resp) =
+                            ui.allocate_exact_size(Vec2::new(w, CTRL_H), Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.painter().rect_filled(r, Rounding::same(R_CTRL), theme.hover);
+                        }
+                        ui.painter().galley(
+                            Pos2::new(
+                                r.center().x - galley.size().x * 0.5,
+                                r.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            theme.text_dim,
+                        );
+                        resp.clicked()
                     };
-                    if step > 0 && ui.add(ghost("上一步")).clicked() {
+                    if step > 0 && ghost(ui, "上一步") {
                         back = true;
                     }
-                    if !last && ui.add(ghost("跳过")).clicked() {
+                    if !last && ghost(ui, "跳过") {
                         finish = true;
                     }
                 });
@@ -2833,6 +3302,7 @@ impl App {
     }
 
     // ---------------- 缩略图浮层（居中圆弧面板 + 自适应网格 + 虚拟化） ----------------
+    /// 底部一排缩略图画廊（Tab 折叠/展开）：按住 Tab 期间常驻，松开隐藏；点按切换。
     fn thumbs_overlay(&mut self, ctx: &egui::Context) {
         if !self.show_thumbs {
             return;
@@ -2845,170 +3315,150 @@ impl App {
             return;
         }
 
-        // 自适应网格：先按「接近正方」算每行几张，整体居中；只在一屏放不下时才滚动
-        let cell_w = 144.0;
-        let cell_h = 116.0;
-        let gap = 12.0;
-        let pad = 16.0;
-        let row_h = cell_h + gap;
-        let max_cols = (((screen.width() - 220.0) / (cell_w + gap)).floor() as usize).max(1);
-        let want = (n as f64).sqrt().ceil() as usize;
-        let cols = want.clamp(1, max_cols);
-        let rows = (n + cols - 1) / cols;
-        let content_w = (cols as f32) * (cell_w + gap) - gap;
-        let content_h = (rows as f32) * row_h - gap;
-        let panel_w = content_w + pad * 2.0;
-        let panel_h = (content_h + pad * 2.0).min(screen.height() - 140.0);
-        let panel = Rect::from_center_size(screen.center(), Vec2::new(panel_w, panel_h));
+        // 底部横向画廊：单元格固定，可视列按需解码；整体贴底居中
+        let cell_w = 104.0;
+        let cell_h = 86.0;
+        let gap = 8.0;
+        let pad_x = 10.0;
+        let pad_y = 8.0;
+        let content_w = (n as f32) * (cell_w + gap) - gap;
+        let panel_w = (content_w + pad_x * 2.0).min(screen.width() - 32.0);
+        let panel_h = cell_h + pad_y * 2.0;
+        let panel_rect = Rect::from_min_size(
+            Pos2::new(screen.center().x - panel_w * 0.5, screen.bottom() - 14.0 - panel_h),
+            Vec2::new(panel_w, panel_h),
+        );
 
         let mut open_idx: Option<usize> = None;
         let mut close = false;
         let mut hover_sel: Option<usize> = None;
 
-        // 半透明遮罩单独一层，点击遮罩关闭
-        egui::Area::new(egui::Id::new("thumbs_scrim"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let r = ui.allocate_response(screen.size(), Sense::click());
-                if r.clicked() {
-                    close = true;
-                }
-                ui.painter()
-                    .rect_filled(screen, Rounding::ZERO, theme.scrim_strong);
-            });
-
-        // 面板层：把 files / 纹理缓存临时取出，避免闭包里再借 self
         let files = std::mem::take(&mut self.files);
         let cache = std::mem::take(&mut self.thumbs.cache);
         let cur = self.index;
-        let sel_now = self.thumb_sel;
+        let sel_now = self.thumb_sel.min(n - 1);
         let need_scroll = self.thumbs.need_scroll;
         let mut reqs: Vec<usize> = Vec::new();
 
-        egui::Area::new(egui::Id::new("thumbs_panel"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(panel.min)
+        egui::Area::new(egui::Id::new("thumbs_gallery"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(panel_rect.min)
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(theme.bg)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(14.0))
-                    .inner_margin(egui::Margin::same(pad))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 10.0),
-                        blur: 26.0,
-                        spread: 0.0,
-                        color: theme.shadow,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_max_width(content_w);
-                        egui::ScrollArea::vertical()
-                            .id_salt("thumbs_vscroll")
-                            .max_height((panel_h - pad * 2.0).max(80.0))
-                            .auto_shrink([false, false])
-                            .show_viewport(ui, |ui, vp| {
-                                let total_h = content_h.max(10.0);
-                                let (_, _) = ui.allocate_space(Vec2::new(content_w, total_h));
-                                let origin = ui.min_rect().min;
-                                let first_row = ((vp.min.y / row_h).floor() as isize - 1).max(0) as usize;
-                                let last_row = (((vp.max.y / row_h).ceil() as usize) + 1).min(rows);
-                                for row in first_row..last_row {
-                                    for col in 0..cols {
-                                        let i = row * cols + col;
-                                        if i >= n {
-                                            break;
-                                        }
-                                        let cell = Rect::from_min_size(
-                                            origin
-                                                + Vec2::new(
-                                                    col as f32 * (cell_w + gap),
-                                                    row as f32 * row_h,
-                                                ),
-                                            Vec2::new(cell_w, cell_h),
+                let mut frame = surface_frame(&theme, R_SURF).inner_margin(egui::Margin::symmetric(pad_x, pad_y));
+                frame.show(ui, |ui| {
+                    ui.set_max_width(panel_w - pad_x * 2.0);
+                    egui::ScrollArea::horizontal()
+                        .id_salt("thumbs_hscroll")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .auto_shrink([false, false])
+                        .max_height(cell_h)
+                        .min_scrolled_height(cell_h)
+                        .show_viewport(ui, |ui, vp| {
+                            let (_, _) = ui.allocate_space(Vec2::new(content_w, cell_h));
+                            let origin = ui.min_rect().min;
+                            let step = cell_w + gap;
+                            let first = ((vp.min.x / step).floor() as isize - 1).max(0) as usize;
+                            let last = (((vp.max.x / step).ceil() as usize) + 1).min(n);
+                            for i in first..last {
+                                let cell = Rect::from_min_size(
+                                    origin + Vec2::new(i as f32 * step, 0.0),
+                                    Vec2::new(cell_w, cell_h),
+                                );
+                                let resp = ui.interact(
+                                    cell,
+                                    egui::Id::new(("thumb_cell", i)),
+                                    Sense::click(),
+                                );
+                                let is_cur = i == cur;
+                                let is_sel = i == sel_now;
+                                let bg = if is_cur || resp.hovered() {
+                                    theme.hover
+                                } else {
+                                    theme.bar
+                                };
+                                ui.painter().rect_filled(cell, Rounding::same(R_ITEM), bg);
+                                if is_cur {
+                                    ui.painter().rect_stroke(
+                                        cell,
+                                        Rounding::same(R_ITEM),
+                                        Stroke::new(2.0, theme.accent),
+                                    );
+                                } else if is_sel {
+                                    // Enter / 方向键光标：淡框，避免误认为多选
+                                    ui.painter().rect_stroke(
+                                        cell,
+                                        Rounding::same(R_ITEM),
+                                        Stroke::new(1.0, theme.accent.gamma_multiply(0.55)),
+                                    );
+                                }
+                                if resp.hovered() {
+                                    hover_sel = Some(i);
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                let img_rect = Rect::from_min_size(
+                                    cell.min + Vec2::new(8.0, 6.0),
+                                    Vec2::new(cell_w - 16.0, 58.0),
+                                );
+                                match cache.get(&i) {
+                                    Some(tex) => {
+                                        let sz = tex.size_vec2();
+                                        let scale = (img_rect.width() / sz.x)
+                                            .min(img_rect.height() / sz.y);
+                                        let draw =
+                                            Rect::from_center_size(img_rect.center(), sz * scale);
+                                        ui.painter().image(
+                                            tex.id(),
+                                            draw,
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            Color32::WHITE,
                                         );
-                                        let resp = ui.interact(
-                                            cell,
-                                            egui::Id::new(("thumb_cell", i)),
-                                            Sense::click(),
+                                    }
+                                    None => {
+                                        // 未解码：先占位，同时登记请求（虚拟化：只请求可视列）
+                                        ui.painter().rect_filled(
+                                            img_rect,
+                                            Rounding::same(4.0),
+                                            theme.canvas,
                                         );
-                                        let is_cur = i == cur;
-                                        let is_sel = i == sel_now;
-                                        let bg = if is_cur { theme.hover } else { theme.bar };
-                                        ui.painter().rect_filled(cell, Rounding::same(8.0), bg);
-                                        if is_cur || is_sel {
-                                            // 当前打开的图用实色粗框；Enter 光标所在用淡框，避免看成多选
-                                            let (w, col) = if is_cur {
-                                                (2.0, theme.accent)
-                                            } else {
-                                                (1.0, theme.accent.gamma_multiply(0.45))
-                                            };
-                                            ui.painter().rect_stroke(
-                                                cell,
-                                                Rounding::same(8.0),
-                                                Stroke::new(w, col),
-                                            );
-                                        }
-                                        if resp.hovered() {
-                                            hover_sel = Some(i);
-                                        }
-                                        let img_rect = Rect::from_min_size(
-                                            cell.min + Vec2::new(8.0, 8.0),
-                                            Vec2::new(128.0, 84.0),
-                                        );
-                                        match cache.get(&i) {
-                                            Some(tex) => {
-                                                let sz = tex.size_vec2();
-                                                let scale = (img_rect.width() / sz.x)
-                                                    .min(img_rect.height() / sz.y);
-                                                let draw =
-                                                    Rect::from_center_size(img_rect.center(), sz * scale);
-                                                ui.painter().image(
-                                                    tex.id(),
-                                                    draw,
-                                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                                    Color32::WHITE,
-                                                );
-                                            }
-                                            None => {
-                                                // 未解码：先占位，同时登记请求（虚拟化：只请求可视行）
-                                                ui.painter().rect_filled(
-                                                    img_rect,
-                                                    Rounding::same(4.0),
-                                                    theme.canvas,
-                                                );
-                                                reqs.push(i);
-                                            }
-                                        }
-                                        let name = files
-                                            .get(i)
-                                            .and_then(|p| p.file_name())
-                                            .map(|s| s.to_string_lossy().into_owned())
-                                            .unwrap_or_default();
-                                        let short: String = name.chars().take(16).collect();
-                                        ui.painter().text(
-                                            Pos2::new(cell.center().x, cell.bottom() - 12.0),
-                                            Align2::CENTER_CENTER,
-                                            short,
-                                            FontId::proportional(10.0),
-                                            if is_cur { theme.accent_text } else { theme.text_dim },
-                                        );
-                                        if resp.clicked() {
-                                            open_idx = Some(i);
-                                        }
+                                        reqs.push(i);
                                     }
                                 }
-                                // 打开时把当前项滚到可见位置（只滚一次）
-                                if need_scroll {
-                                    let row = sel_now / cols;
-                                    let target = Rect::from_min_size(
-                                        origin + Vec2::new(0.0, row as f32 * row_h),
-                                        Vec2::new(content_w, cell_h),
-                                    );
-                                    ui.scroll_to_rect(target, Some(egui::Align::Center));
+                                let name = files
+                                    .get(i)
+                                    .and_then(|p| p.file_name())
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let short: String = {
+                                    let c: Vec<char> = name.chars().collect();
+                                    if c.len() > 11 {
+                                        let mut s: String = c[..10].iter().collect();
+                                        s.push('…');
+                                        s
+                                    } else {
+                                        name
+                                    }
+                                };
+                                ui.painter().text(
+                                    Pos2::new(cell.center().x, cell.bottom() - 11.0),
+                                    Align2::CENTER_CENTER,
+                                    short,
+                                    FontId::proportional(10.0),
+                                    if is_cur { theme.accent_text } else { theme.text_dim },
+                                );
+                                if resp.clicked() {
+                                    open_idx = Some(i);
                                 }
-                            });
-                    });
+                            }
+                            // 打开画廊 / 键盘移动时把选中项滚到可见位置
+                            if need_scroll {
+                                let target = Rect::from_min_size(
+                                    origin + Vec2::new(sel_now as f32 * step, 0.0),
+                                    Vec2::new(cell_w, cell_h),
+                                );
+                                ui.scroll_to_rect(target, Some(egui::Align::Center));
+                            }
+                        });
+                });
             });
 
         self.files = files;
@@ -3021,50 +3471,41 @@ impl App {
             self.thumbs.request(i);
         }
 
-        // 键盘：从原始事件读 Tab（不吃 egui 的焦点导航），另加空格与 Ctrl+Tab 兜底
-        let (esc, tab, enter, space) = ctx.input(|i| {
+        // 键盘：Esc 关；←→ 移动选中；Enter 打开选中
+        let (esc, enter) = ctx.input(|i| {
             let raw = |key: egui::Key| {
                 i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key { key: k, pressed: true, .. } if *k == key
-                    )
+                    matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
                 })
             };
-            (
-                raw(egui::Key::Escape),
-                raw(egui::Key::Tab) || (raw(egui::Key::Space) && i.modifiers.is_none()),
-                raw(egui::Key::Enter),
-                raw(egui::Key::Space) && i.modifiers.is_none(),
-            )
+            (raw(egui::Key::Escape), raw(egui::Key::Enter))
         });
-        let _ = space;
-        // 打开浮层的那一帧，Tab/Space 事件仍留在输入队列里，不能当场又把它关掉
-        let fresh = std::mem::take(&mut self.thumbs_fresh);
-        if !fresh && (esc || tab || close) {
+        if esc || close {
             self.show_thumbs = false;
             return;
         }
-        let mut sel = self.thumb_sel.min(self.files.len() - 1);
+        let mut sel = self.thumb_sel.min(n - 1);
+        let prev_sel = sel;
         if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
             sel = sel.saturating_sub(1);
         }
         if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-            sel = (sel + 1).min(self.files.len() - 1);
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-            sel = sel.saturating_sub(cols);
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-            sel = (sel + cols).min(self.files.len() - 1);
+            sel = (sel + 1).min(n - 1);
         }
         self.thumb_sel = sel;
+        if sel != prev_sel {
+            self.thumbs.need_scroll = true;
+            ctx.request_repaint();
+        }
         if enter {
             open_idx = Some(sel);
         }
         if let Some(i) = open_idx {
             self.show_thumbs = false;
+            self.tab_hold = None;
             self.index = i;
+            // 立刻把选中项记到 thumbs 里：open_path 会重置缩略图缓存
+            self.thumb_sel = i;
             let p = self.files[i].clone();
             self.open_path(p);
         }
@@ -3085,8 +3526,9 @@ impl App {
                 egui::Frame::none()
                     .fill(theme.bar)
                     .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                    .rounding(Rounding::same(R_SURF))
+                    .inner_margin(egui::Margin::symmetric(14.0, 9.0))
+                    .shadow(surface_shadow(&theme))
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new(msg).size(12.0).color(theme.text));
                     });
@@ -3109,9 +3551,8 @@ impl App {
             return;
         }
         let can_step = self.files.len() > 1;
-        let fullscreen = self.fullscreen;
         let mut act: Option<CtxAct> = None;
-        let groups: [&[(CtxAct, &str, bool, bool)]; 8] = [
+        let groups: [&[(CtxAct, &str, bool, bool)]; 7] = [
             &[(CtxAct::Prev, "上一张", can_step, false), (CtxAct::Next, "下一张", can_step, false)],
             &[(CtxAct::Fit, "适应窗口", true, false), (CtxAct::Actual, "实际大小（100%）", true, false)],
             &[
@@ -3131,29 +3572,14 @@ impl App {
                 (CtxAct::Reveal, "在资源管理器中显示", true, false),
             ],
             &[(CtxAct::Delete, "删除到回收站", true, true)],
-            &[(
-                CtxAct::Fullscreen,
-                if fullscreen { "退出全屏" } else { "全屏" },
-                true,
-                false,
-            )],
         ];
         let area = egui::Area::new(egui::Id::new("ctx_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(menu.pos)
             .constrain(true)
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(theme.bar)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(egui::Margin::same(4.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 6.0),
-                        blur: 18.0,
-                        spread: 0.0,
-                        color: theme.shadow,
-                    })
+                surface_frame(&theme, R_MENU)
+                    .inner_margin(egui::Margin::same(5.0))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         for (gi, g) in groups.iter().enumerate() {
@@ -3226,11 +3652,7 @@ impl App {
                     self.confirm_delete = Some(d.path.clone());
                 }
             }
-            CtxAct::Fullscreen => {
-                self.fullscreen = !self.fullscreen;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
             }
-        }
     }
 
     /// 把当前显示的图（含已做的旋转/翻转/裁切/缩放编辑）以 DIB 写入剪贴板。
@@ -3309,27 +3731,29 @@ impl App {
             });
         egui::Area::new(egui::Id::new("del_card"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(theme.bar)
                     .stroke(Stroke::new(1.0, theme.border))
-                    .rounding(Rounding::same(12.0))
+                    .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(18.0, 14.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 8.0),
-                        blur: 22.0,
-                        spread: 0.0,
-                        color: theme.shadow,
-                    })
+                    .shadow(surface_shadow(&theme))
                     .show(ui, |ui| {
                         ui.set_width(400.0);
-                        ui.label(
-                            egui::RichText::new("删除到回收站")
-                                .size(14.0)
-                                .strong()
-                                .color(theme.text),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("删除到回收站")
+                                    .size(14.0)
+                                    .strong()
+                                    .color(theme.text),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if dialog_close_btn(ui, &theme) {
+                                    close = true;
+                                }
+                            });
+                        });
                         ui.add_space(8.0);
                         let name = path
                             .file_name()
@@ -3344,35 +3768,11 @@ impl App {
                         );
                         ui.add_space(12.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("移到回收站")
-                                            .size(11.5)
-                                            .color(theme.on_accent),
-                                    )
-                                    .fill(theme.danger)
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::same(6.0))
-                                    .min_size(Vec2::new(92.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            if btn_danger(ui, "移到回收站", &theme).clicked() {
                                 go = true;
                             }
-                            ui.add_space(8.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("取消").size(11.5).color(theme.text),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.0, theme.border))
-                                    .rounding(Rounding::same(6.0))
-                                    .min_size(Vec2::new(64.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            ui.add_space(4.0);
+                            if btn_secondary(ui, "取消", &theme).clicked() {
                                 close = true;
                             }
                         });
@@ -3788,7 +4188,6 @@ impl App {
                 self.index = 0;
                 self.open_path(self.files[0].clone());
                 self.show_thumbs = true;
-                self.thumbs_fresh = true;
                 self.thumb_sel = 0;
                 self.start_thumbs(ctx);
                 for i in 0..12.min(self.files.len()) {
@@ -3874,7 +4273,6 @@ impl App {
                             self.theme = Theme::of(ThemeMode::Dark);
                             self.theme.apply(ctx);
                             self.show_thumbs = true;
-                            self.thumbs_fresh = true;
                             self.start_thumbs(ctx);
                         }
                         _ => {
@@ -4025,6 +4423,10 @@ impl eframe::App for App {
             });
             crate::INJECT_TAB.store(false, std::sync::atomic::Ordering::Relaxed);
         }
+        // 自检注入（--tab-hold / --drop-sim）必须在 tab_keys 之前，走与真实输入相同的事件路径
+        crate::selfcheck_step(ctx, self.doc.is_some(), self.frame_no);
+        // 缩略图画廊快捷键：按住 Tab 显示、松开隐藏，点按 Tab / Space 开关；须在 canvas_ui 之前
+        self.tab_keys(ctx);
         if self.thumbs.pump(ctx) {
             ctx.request_repaint();
         }
@@ -4054,6 +4456,212 @@ impl eframe::App for App {
 }
 
 // ---------------- 辅助 ----------------
+
+/// 裁切框最小边长（图像像素）
+const CROP_MIN: f32 = 8.0;
+
+/// 裁切手柄对应的鼠标光标。
+fn crop_handle_cursor(hd: Handle) -> egui::CursorIcon {
+    match hd {
+        Handle::Nw | Handle::Se => egui::CursorIcon::ResizeNwSe,
+        Handle::Ne | Handle::Sw => egui::CursorIcon::ResizeNeSw,
+        Handle::N | Handle::S => egui::CursorIcon::ResizeVertical,
+        Handle::E | Handle::W => egui::CursorIcon::ResizeHorizontal,
+        Handle::Move => egui::CursorIcon::Grab,
+    }
+}
+
+/// 框外拉出新框：锚点（已夹到图像内）固定，终点跟随指针；整框限制在图像内、可选锁定比例、不小于 CROP_MIN。
+fn crop_new_rect(
+    anchor: (f32, f32),
+    cur: (f32, f32),
+    ratio: Option<f32>,
+    iw: f32,
+    ih: f32,
+) -> (f32, f32, f32, f32) {
+    let (ax, ay) = anchor;
+    let cx = cur.0.clamp(0.0, iw);
+    let cy = cur.1.clamp(0.0, ih);
+    let right = cx >= ax;
+    let down = cy >= ay;
+    let max_w = (if right { iw - ax } else { ax }).max(1.0);
+    let max_h = (if down { ih - ay } else { ay }).max(1.0);
+    let mut w = (cx - ax).abs();
+    let mut h = (cy - ay).abs();
+    if let Some(r) = ratio {
+        let r = r.max(1e-6);
+        if w / r >= h {
+            h = w / r;
+        } else {
+            w = h * r;
+        }
+        if w > max_w {
+            w = max_w;
+            h = w / r;
+        }
+        if h > max_h {
+            h = max_h;
+            w = h * r;
+        }
+        let mw = CROP_MIN.min(max_w);
+        let mh = CROP_MIN.min(max_h);
+        if w < mw {
+            w = mw;
+            h = w / r;
+        }
+        if h < mh {
+            h = mh;
+            w = h * r;
+        }
+        if w > max_w {
+            w = max_w;
+            h = w / r;
+        }
+        if h > max_h {
+            h = max_h;
+            w = h * r;
+        }
+    } else {
+        w = w.clamp(CROP_MIN.min(max_w), max_w);
+        h = h.clamp(CROP_MIN.min(max_h), max_h);
+    }
+    let x = if right { ax } else { ax - w };
+    let y = if down { ay } else { ay - h };
+    (
+        x.clamp(0.0, (iw - w).max(0.0)),
+        y.clamp(0.0, (ih - h).max(0.0)),
+        w,
+        h,
+    )
+}
+
+/// 拖动手柄后的裁切框：对边固定不被挪动、移动边夹在 [0, 图像尺寸] 内且与对边至少隔 CROP_MIN；
+/// 锁定比例时以对边（N/S 边手柄为对边 + 水平中心，E/W 同理）为锚点等比缩放，越界则整体缩小而不是移位。
+fn crop_resize_rect(
+    start: (f32, f32, f32, f32),
+    hd: Handle,
+    dx: f32,
+    dy: f32,
+    ratio: Option<f32>,
+    iw: f32,
+    ih: f32,
+) -> (f32, f32, f32, f32) {
+    let (sx, sy, sw, sh) = start;
+    let (x0, y0, x1, y1) = (sx, sy, sx + sw, sy + sh);
+    let west = matches!(hd, Handle::W | Handle::Nw | Handle::Sw);
+    let east = matches!(hd, Handle::E | Handle::Ne | Handle::Se);
+    let north = matches!(hd, Handle::N | Handle::Nw | Handle::Ne);
+    let south = matches!(hd, Handle::S | Handle::Se | Handle::Sw);
+    if let Some(r) = ratio {
+        let r = r.max(1e-6);
+        let ax = if west {
+            x1
+        } else if east {
+            x0
+        } else {
+            (x0 + x1) * 0.5
+        };
+        let ay = if north {
+            y1
+        } else if south {
+            y0
+        } else {
+            (y0 + y1) * 0.5
+        };
+        let max_w = if west {
+            ax
+        } else if east {
+            iw - ax
+        } else {
+            2.0 * ax.min(iw - ax)
+        }
+        .max(1.0);
+        let max_h = if north {
+            ay
+        } else if south {
+            ih - ay
+        } else {
+            2.0 * ay.min(ih - ay)
+        }
+        .max(1.0);
+        let cx = (x0 + x1) * 0.5 + dx;
+        let cy = (y0 + y1) * 0.5 + dy;
+        let want_w = (cx - ax).abs();
+        let want_h = (cy - ay).abs();
+        let mut w = match (west || east, north || south) {
+            (true, true) => want_w.max(want_h * r),
+            (true, false) => want_w,
+            (false, true) => want_h * r,
+            (false, false) => sw,
+        }
+        .max(1.0);
+        let mut h = w / r;
+        if w > max_w {
+            w = max_w;
+            h = w / r;
+        }
+        if h > max_h {
+            h = max_h;
+            w = h * r;
+        }
+        if w < CROP_MIN.min(max_w) {
+            w = CROP_MIN.min(max_w);
+            h = w / r;
+        }
+        if h < CROP_MIN.min(max_h) {
+            h = CROP_MIN.min(max_h);
+            w = h * r;
+        }
+        if w > max_w {
+            w = max_w;
+            h = w / r;
+        }
+        if h > max_h {
+            h = max_h;
+            w = h * r;
+        }
+        let nx = if west {
+            ax - w
+        } else if east {
+            ax
+        } else {
+            (ax - w * 0.5).clamp(0.0, (iw - w).max(0.0))
+        };
+        let ny = if north {
+            ay - h
+        } else if south {
+            ay
+        } else {
+            (ay - h * 0.5).clamp(0.0, (ih - h).max(0.0))
+        };
+        return (
+            nx.clamp(0.0, (iw - w).max(0.0)),
+            ny.clamp(0.0, (ih - h).max(0.0)),
+            w,
+            h,
+        );
+    }
+    // 自由比例：只移动被拖的那条边（或两条），对边原地不动
+    let min_w = CROP_MIN.min(sw);
+    let min_h = CROP_MIN.min(sh);
+    let mut nx0 = x0;
+    let mut nx1 = x1;
+    let mut ny0 = y0;
+    let mut ny1 = y1;
+    if west {
+        nx0 = (x0 + dx).min(x1 - min_w).max(0.0);
+    }
+    if east {
+        nx1 = (x1 + dx).max(x0 + min_w).min(iw);
+    }
+    if north {
+        ny0 = (y0 + dy).min(y1 - min_h).max(0.0);
+    }
+    if south {
+        ny1 = (y1 + dy).max(y0 + min_h).min(ih);
+    }
+    (nx0, ny0, (nx1 - nx0).max(1.0), (ny1 - ny0).max(1.0))
+}
 
 fn take_screenshot(ctx: &egui::Context) -> Option<egui::ColorImage> {
     ctx.input(|i| {
@@ -4132,7 +4740,10 @@ fn cat_shortcuts(ui: &mut egui::Ui, theme: &Theme) {
     egui::Grid::new("keys").num_columns(2).spacing([18.0, 6.0]).show(ui, |ui| {
         for (k, v) in [
             ("← / →", "上一张 / 下一张"),
-            ("Tab", "缩略图浮层（Esc 关闭）"),
+            ("Tab", "缩略图画廊（按住显示 / 点按开关）"),
+            ("空格", "缩略图画廊开关（备用键）"),
+            ("Ctrl+O", "打开图片…"),
+            ("Ctrl+Z / Ctrl+Shift+Z", "撤销 / 重做编辑"),
             ("0", "适应窗口"),
             ("1", "100%"),
             ("滚轮", "以光标为中心缩放"),
@@ -4497,16 +5108,10 @@ fn paint_checker(
     }
 }
 
-/// 图片边界：按显示矩形的 4 条边各画 1 物理像素的线（在图像外侧），再在外侧加 1px 轻描边。
-/// 放大溢出画布时只画仍落在画布内的那几条边；线宽固定 1 物理像素，不随缩放变粗。
-fn paint_image_border(
-    painter: &egui::Painter,
-    canvas: Rect,
-    disp: Rect,
-    ppp: f32,
-    line: Color32,
-    halo: Color32,
-) {
+/// 图片边界：由内向外「1 物理像素细边线 + 5 层递减透明度的柔和投影」，
+/// 取代原来的硬线 + 单层黑晕；线宽与扩散半径都按物理像素换算，不随缩放变粗。
+/// 放大溢出画布时被画布剪裁，只保留仍落在画布内的部分。
+fn paint_image_border(painter: &egui::Painter, canvas: Rect, disp: Rect, ppp: f32, theme: &Theme) {
     let ppp = ppp.max(0.5);
     let snap = |v: f32| (v * ppp).round() / ppp;
     let w = 1.0 / ppp;
@@ -4517,59 +5122,48 @@ fn paint_image_border(
     if r <= l || b <= t {
         return;
     }
+    // 可见范围（离画布四边至少 1px 的边才画投影）
+    let vis_rect = Rect::from_min_max(Pos2::new(l, t), Pos2::new(r, b));
+    if !vis_rect.intersects(canvas) {
+        return;
+    }
     let p = painter.with_clip_rect(canvas);
-    let fill = |x0: f32, y0: f32, x1: f32, y1: f32, c: Color32| {
-        if x1 > x0 && y1 > y0 {
-            p.rect_filled(
-                Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)),
-                Rounding::ZERO,
-                c,
-            );
+    let shadow = theme.img_shadow;
+    const LAYERS: usize = 5;
+    let a0 = shadow.a() as f32;
+    // 由外向内叠 5 圈：外圈最淡、内圈最浓，形成自然的柔和扩散
+    for i in (0..LAYERS).rev() {
+        let grow = w * (1.0 + i as f32 * 1.35);
+        let fall = 1.0 - (i as f32 + 0.5) / (LAYERS as f32);
+        let alpha = (a0 * fall * fall * 0.85).round().clamp(0.0, 255.0) as u8;
+        if alpha == 0 {
+            continue;
         }
-    };
-    let hxa = (l - 2.0 * w).max(canvas.left());
-    let hxb = (r + 2.0 * w).min(canvas.right());
-    let vya = (t - 2.0 * w).max(canvas.top());
-    let vyb = (b + 2.0 * w).min(canvas.bottom());
-    let top_vis = t > canvas.top() && t < canvas.bottom() && hxb > hxa;
-    let bot_vis = b > canvas.top() && b < canvas.bottom() && hxb > hxa;
-    let left_vis = l > canvas.left() && l < canvas.right() && vyb > vya;
-    let right_vis = r > canvas.left() && r < canvas.right() && vyb > vya;
-    // 外沿 1px 轻描边
-    if top_vis {
-        fill(hxa, t - 2.0 * w, hxb, t - w, halo);
+        let col = Color32::from_rgba_unmultiplied(shadow.r(), shadow.g(), shadow.b(), alpha);
+        p.rect_stroke(
+            vis_rect.expand(grow),
+            Rounding::ZERO,
+            Stroke::new(w * 1.35, col),
+        );
     }
-    if bot_vis {
-        fill(hxa, b + w, hxb, b + 2.0 * w, halo);
-    }
-    if left_vis {
-        fill(l - 2.0 * w, vya, l - w, vyb, halo);
-    }
-    if right_vis {
-        fill(r + w, vya, r + 2.0 * w, vyb, halo);
-    }
-    // 1px 边界线
-    if top_vis {
-        fill(hxa, t - w, hxb, t, line);
-    }
-    if bot_vis {
-        fill(hxa, b, hxb, b + w, line);
-    }
-    if left_vis {
-        fill(l - w, vya, l, vyb, line);
-    }
-    if right_vis {
-        fill(r, vya, r + w, vyb, line);
-    }
+    // 最内层：紧贴图像外沿的 1 物理像素细线，保证边界清晰但不生硬
+    let line = Color32::from_rgba_unmultiplied(
+        theme.img_line.r(),
+        theme.img_line.g(),
+        theme.img_line.b(),
+        235,
+    );
+    p.rect_stroke(vis_rect.expand(w * 0.5), Rounding::ZERO, Stroke::new(w, line));
 }
 
-/// 右键菜单一项：整行可点，悬停高亮；不可用项置灰且不响应。
+/// 右键菜单一项：整行可点，悬停高亮；不可用项置灰且不响应。高度 / 圆角 / 字号与统一组件规范一致。
 fn ctx_item(ui: &mut egui::Ui, label: &str, enabled: bool, danger: bool, theme: &Theme) -> bool {
     let want = Vec2::new(CTX_W, CTX_ITEM_H);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(want, sense);
     if enabled && resp.hovered() {
-        ui.painter().rect_filled(rect, Rounding::same(5.0), theme.hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(rect, Rounding::same(R_ITEM), theme.hover);
     }
     let fg = if !enabled {
         theme.text_dim.gamma_multiply(0.5)
@@ -4582,7 +5176,7 @@ fn ctx_item(ui: &mut egui::Ui, label: &str, enabled: bool, danger: bool, theme: 
         Pos2::new(rect.left() + 12.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(12.0),
+        FontId::proportional(12.5),
         fg,
     );
     enabled && resp.clicked()
@@ -4593,7 +5187,7 @@ fn ctx_sep(ui: &mut egui::Ui, theme: &Theme) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(CTX_W, 9.0), Sense::hover());
     let y = r.center().y - 0.5;
     ui.painter().rect_filled(
-        Rect::from_min_max(Pos2::new(r.left() + 8.0, y), Pos2::new(r.right() - 8.0, y + 1.0)),
+        Rect::from_min_max(Pos2::new(r.left() + 10.0, y), Pos2::new(r.right() - 10.0, y + 1.0)),
         Rounding::ZERO,
         theme.border,
     );

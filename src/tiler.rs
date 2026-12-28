@@ -24,7 +24,7 @@ pub struct Doc {
     /// 原始解码宽高（文件像素）。
     pub src_w: u32,
     pub src_h: u32,
-    /// EXIF Orientation，1/3/6/8 已支持，其余按 1 处理。
+    /// EXIF Orientation 1..8（全部支持，见 `orient_src`）；其余值按 1 处理。
     pub orientation: u16,
     /// 显示方向下的宽高。
     pub width: u32,
@@ -39,6 +39,46 @@ pub struct Doc {
     pub from_plugin: Option<String>,
     /// 是否存在实际透明像素（任一像素 alpha < 255）。只有为 true 才铺透明棋盘格。
     pub has_alpha: bool,
+}
+
+/// 显示方向坐标 → 原始缓冲坐标（EXIF Orientation 1..8 全支持）。
+///
+/// `dx, dy` 为显示方向（宽 `W` 高 `H`：orientation 5..8 时 W=src_h、H=src_w，否则同源图）；
+/// `w, h` 为原始（文件里存的）宽高。
+#[inline]
+pub fn orient_src(orientation: u16, dx: u32, dy: u32, w: u32, h: u32) -> (u32, u32) {
+    match orientation {
+        2 => (w - 1 - dx, dy),
+        3 => (w - 1 - dx, h - 1 - dy),
+        4 => (dx, h - 1 - dy),
+        5 => (dy, dx),
+        6 => (dy, h - 1 - dx),
+        7 => (w - 1 - dy, h - 1 - dx),
+        8 => (w - 1 - dy, dx),
+        _ => (dx, dy),
+    }
+}
+
+/// 把原始方向的 BGRA 像素转成显示方向（用于缩略图等不走瓦片管线的场合）。
+/// 返回（显示宽、显示高、新像素缓冲）。
+pub fn apply_orientation_bgra(w: u32, h: u32, px: &[u8], orientation: u16) -> (u32, u32, Vec<u8>) {
+    if orientation <= 1 || orientation > 8 {
+        return (w, h, px.to_vec());
+    }
+    let (dw, dh) = match orientation {
+        5..=8 => (h, w),
+        _ => (w, h),
+    };
+    let mut out = vec![0u8; px.len()];
+    for dy in 0..dh {
+        for dx in 0..dw {
+            let (sx, sy) = orient_src(orientation, dx, dy, w, h);
+            let so = ((sy as usize) * (w as usize) + sx as usize) * 4;
+            let dof = ((dy as usize) * (dw as usize) + dx as usize) * 4;
+            out[dof..dof + 4].copy_from_slice(&px[so..so + 4]);
+        }
+    }
+    (dw, dh, out)
 }
 
 /// 扫描 BGRA 像素里是否有 alpha < 255 的像素。
@@ -75,13 +115,7 @@ impl Doc {
     /// 显示坐标 → 源缓冲坐标。
     #[inline]
     fn map_src(&self, dx: u32, dy: u32) -> (u32, u32) {
-        let (w, h) = (self.src_w, self.src_h);
-        match self.orientation {
-            3 => (w - 1 - dx, h - 1 - dy),
-            6 => (dy, h - 1 - dx),
-            8 => (w - 1 - dy, dx),
-            _ => (dx, dy),
-        }
+        orient_src(self.orientation, dx, dy, self.src_w, self.src_h)
     }
 
     #[inline]
@@ -104,8 +138,8 @@ impl Doc {
         }
         let f = 1u32 << key.level;
 
-        // 快路径：全分辨率 + 非旋转，直接按行拷贝。
-        if f == 1 && matches!(self.orientation, 1 | 2 | 4) {
+        // 快路径：全分辨率 + 无方向变换，直接按行拷贝。
+        if f == 1 && self.orientation <= 1 {
             for oy in 0..th {
                 let dy = y0 + oy;
                 let (sx0, sy) = self.map_src(x0, dy);

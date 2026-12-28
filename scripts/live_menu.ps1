@@ -14,6 +14,7 @@ param(
     [int]$WheelAtY = 430,
     [switch]$KeepOpen,
     [switch]$TabOnce,
+    [string]$Extra = '',
     [string]$Log = ''
 )
 
@@ -51,9 +52,14 @@ if ($Img -and (Test-Path $Img)) {
     $full = (Resolve-Path $Img).Path
     $argList = @('"' + $full + '"')
     if ($TabOnce) { $argList += '--tab-once' }
+    if ($Extra) { $argList += $Extra }
     $proc = Start-Process -FilePath $Exe -ArgumentList $argList -PassThru
 } else {
-    $proc = Start-Process -FilePath $Exe -PassThru
+    if ($Extra) {
+        $proc = Start-Process -FilePath $Exe -ArgumentList $Extra -PassThru
+    } else {
+        $proc = Start-Process -FilePath $Exe -PassThru
+    }
 }
 
 $h = [IntPtr]::Zero

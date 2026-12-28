@@ -129,9 +129,18 @@ pub fn decode_file(path: &Path) -> Result<Decoded, String> {
 /// 缩略图解码：走 WIC 的 BitmapScaler，只解码到 max_side 边长以内。
 /// 返回 (宽, 高, BGRA8)。HEIC/RAW 先整体解码再盒式缩，保证缩略图浮层里也能看到预览。
 pub fn decode_thumb(path: &Path, max_side: u32) -> Option<(u32, u32, Vec<u8>)> {
+    // 缩略图与主视图保持同一显示方向：EXIF Orientation 在缩放后统一转正。
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if let Some(Ok((w, h, px, _))) = crate::native::decode_native(path) {
-        return Some(scale_box(w, h, &px, max_side));
+        let o = if crate::native::is_raw_ext(&ext) { exif_orientation(path).unwrap_or(1) } else { 1 };
+        let (tw, th, small) = scale_box(w, h, &px, max_side);
+        return Some(crate::tiler::apply_orientation_bgra(tw, th, &small, o));
     }
+    let o = exif_orientation(path).unwrap_or(1);
     com_init();
     let fac = factory().ok()?;
     let wpath = wide(path);
@@ -179,7 +188,7 @@ pub fn decode_thumb(path: &Path, max_side: u32) -> Option<(u32, u32, Vec<u8>)> {
     let stride = cw * 4;
     let mut buf = vec![0u8; (stride as usize) * (ch as usize)];
     unsafe { conv.CopyPixels(std::ptr::null(), stride, &mut buf) }.ok()?;
-    Some((cw, ch, buf))
+    Some(crate::tiler::apply_orientation_bgra(cw, ch, &buf, o))
 }
 
 /// 盒式缩小（只用于缩略图，质量够看且够快）。

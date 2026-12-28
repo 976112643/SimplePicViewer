@@ -93,8 +93,8 @@ pub struct Theme {
     pub scrim_text: Color32,
     /// 图片四周 1px 边界线（深色比画布亮一档，浅色比画布深一档）
     pub img_line: Color32,
-    /// 图片外沿 1px 轻描边（紧贴边界线外侧）
-    pub img_halo: Color32,
+    /// 图片外沿柔和投影基色（多层叠加用；alpha 即最内层浓度）
+    pub img_shadow: Color32,
     /// 透明棋盘格两档颜色（a 为左上角格）
     pub checker_a: Color32,
     pub checker_b: Color32,
@@ -130,7 +130,7 @@ impl Theme {
             crop_scrim: Color32::from_black_alpha(150),
             scrim_text: Color32::from_rgb(0x9A, 0xA0, 0xA8),
             img_line: Color32::from_rgb(0x4A, 0x4F, 0x58),
-            img_halo: Color32::from_black_alpha(150),
+            img_shadow: Color32::from_black_alpha(220),
             checker_a: Color32::from_rgb(0x2A, 0x2C, 0x31),
             checker_b: Color32::from_rgb(0x33, 0x36, 0x3C),
             crop_guide: Color32::from_white_alpha(70),
@@ -162,7 +162,7 @@ impl Theme {
             crop_scrim: Color32::from_black_alpha(150),
             scrim_text: Color32::from_rgb(0xF0, 0xF1, 0xF3),
             img_line: Color32::from_rgb(0xA4, 0xAC, 0xB7),
-            img_halo: Color32::from_black_alpha(30),
+            img_shadow: Color32::from_black_alpha(96),
             checker_a: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             checker_b: Color32::from_rgb(0xE9, 0xEB, 0xEE),
             crop_guide: Color32::from_black_alpha(80),
@@ -217,17 +217,17 @@ impl Theme {
         v.selection.bg_fill = self.accent.gamma_multiply(if self.is_light() { 0.35 } else { 0.45 });
         v.selection.stroke = Stroke::new(1.0, self.accent_text);
         v.window_stroke = Stroke::new(1.0, self.border);
-        v.window_rounding = Rounding::same(10.0);
-        v.menu_rounding = Rounding::same(8.0);
+        v.window_rounding = Rounding::same(14.0);
+        v.menu_rounding = Rounding::same(12.0);
         v.window_shadow = egui::epaint::Shadow {
             offset: egui::vec2(0.0, 8.0),
-            blur: 22.0,
+            blur: 24.0,
             spread: 0.0,
             color: self.shadow,
         };
         v.popup_shadow = egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 6.0),
-            blur: 18.0,
+            offset: egui::vec2(0.0, 8.0),
+            blur: 24.0,
             spread: 0.0,
             color: self.shadow,
         };
