@@ -1,7 +1,7 @@
 # 内存占用：空窗口基线排查与优化
 
 环境：QUANWPC（Xeon E5-2650 / 32GB / GTX 1650 / 1920×1080），Windows，`SimplePicViewer.exe` release 构建。
-测法：启动后等 5–6 秒读进程 `WorkingSet64` / `PrivateMemorySize64`（`tools\mem_probe.ps1`，与真机测法一致），另外程序内 `--mem` 做启动阶段打点与自动切图采样（`src\memprobe.rs`）。
+测法：启动后等 5–6 秒读进程 `WorkingSet64` / `PrivateMemorySize64`（`scripts\mem_probe.ps1`，与真机测法一致），另外程序内 `--mem` 做启动阶段打点与自动切图采样（`src\memprobe.rs`）。
 
 ---
 
@@ -29,11 +29,11 @@
 | 8000×8000 JPG | 579.7 / 611.8 MB | **459.6 / 491.7 MB** | −120.1 / −120.1 |
 | 10000×10000 JPG | 716.7 / 748.7 MB | **596.8 / 629.3 MB** | −119.9 / −119.4 |
 
-性能没受影响（`bench\bench2_memusage.json` 对比之前两轮）：打开 10000×10000 全清晰 752.2 ms（之前 719–1024）、裁切应用/撤销 77.2 / 64.0 ms、改尺寸 Lanczos3→4000×4000 1105.2 ms、最近邻 139.0 ms、存 JPEG 165.1 ms、存 PNG 980.4 ms；编辑峰值工作集反降 1272 MB（之前 1388–1392 MB）。
+性能没受影响（`docs\bench\bench2_memusage.json` 对比之前两轮）：打开 10000×10000 全清晰 752.2 ms（之前 719–1024）、裁切应用/撤销 77.2 / 64.0 ms、改尺寸 Lanczos3→4000×4000 1105.2 ms、最近邻 139.0 ms、存 JPEG 165.1 ms、存 PNG 980.4 ms；编辑峰值工作集反降 1272 MB（之前 1388–1392 MB）。
 
 ---
 
-## 2. 改前：启动阶段打点（`bench\mem_base_empty.json`，默认 Performance）
+## 2. 改前：启动阶段打点（`docs\bench\mem_base_empty.json`，默认 Performance）
 
 | 时刻 | WS | Private | 阶段 |
 | --- | --- | --- | --- |
@@ -50,13 +50,13 @@
 
 大头发生在「进入 eframe 之前 → App::new 入口」这一段：+253.8 MB。
 
-改后同一张表（`bench\mem_usage_empty.json`）：8.4 → 142.8（App::new 入口，**−119.4**）→ 161.7（字体 +18.9）→ 161.9 插件 → 162.0 瓦片池 → 162.1 RenderRes → 200.4 首帧 → 208.1 首帧渲染完成 → 211.7（t+3s）→ 211.8（t+6s）。
+改后同一张表（`docs\bench\mem_usage_empty.json`）：8.4 → 142.8（App::new 入口，**−119.4**）→ 161.7（字体 +18.9）→ 161.9 插件 → 162.0 瓦片池 → 162.1 RenderRes → 200.4 首帧 → 208.1 首帧渲染完成 → 211.7（t+3s）→ 211.8（t+6s）。
 
 ---
 
 ## 3. 用最小 wgpu 探针把 320MB 钉死（`_memprobe\`，一次性排查工具）
 
-不经过 eframe，直接 `wgpu 22.1.0` + `Backends::DX12`，只做：Instance → request_adapter → request_device → create_buffer(1MB) → write_buffer → 4MB 纹理上传。原始输出在 `bench\mem_probe_wgpu.txt`。
+不经过 eframe，直接 `wgpu 22.1.0` + `Backends::DX12`，只做：Instance → request_adapter → request_device → create_buffer(1MB) → write_buffer → 4MB 纹理上传。原始输出在 `docs\bench\mem_probe_wgpu.txt`。
 
 | 步骤 | Performance（egui 默认） WS / Private | MemoryUsage WS / Private |
 | --- | --- | --- |
@@ -113,7 +113,7 @@
 
 ## 5. 切多张大图来回切之后会不会回落
 
-`--mem` 自动按顺序打开、每张等「解码完成 + 瓦片线程无在途 + 1.5s 稳定」后采样（`bench\mem_switch.json`，改后版本）：
+`--mem` 自动按顺序打开、每张等「解码完成 + 瓦片线程无在途 + 1.5s 稳定」后采样（`docs\bench\mem_switch.json`，改后版本）：
 
 | 步 | 打开 | WS | Private | 池（TilePool） | doc 像素缓冲 |
 | --- | --- | --- | --- | --- | --- |
@@ -139,22 +139,22 @@
 - `src\main.rs`：`NativeOptions.wgpu_options.device_descriptor` 覆盖 `memory_hints = eframe::wgpu::MemoryHints::MemoryUsage`（保留 egui 原来的 limits/features）。
 - `src\memprobe.rs`（新）：`--mem <out.json> [图片...]` 自检——启动阶段打点 + 按序打开采样；不带 `--mem` 完全是空操作。
 - `src\app.rs`：接 `--mem`（`Args.mem_out/mem_files`、`mem_step/mem_finish`、`App::new` 与 `update` 的 stage 打点）。
-- `tools\mem_probe.ps1`（新）：外部采样脚本（起进程 → 等 → 读 WS/Private/PeakWS → 杀）。
+- `scripts\mem_probe.ps1`（新）：外部采样脚本（起进程 → 等 → 读 WS/Private/PeakWS → 杀）。
 - `_memprobe\`（不提交）：一次性 wgpu 探针；`.gitignore` 已排除。
-- 数据：`bench\mem_base_empty.json`、`bench\mem_usage_empty.json`、`bench\mem_switch.json`、`bench\mem_probe_wgpu.txt`、`bench\bench2_memusage.json`。
+- 数据：`docs\bench\mem_base_empty.json`、`docs\bench\mem_usage_empty.json`、`docs\bench\mem_switch.json`、`docs\bench\mem_probe_wgpu.txt`、`docs\bench\bench2_memusage.json`。
 
 ## 7. 复现
 
 ```powershell
 # 空窗口阶段打点（改后应为 211 MB 左右）
-.\dist\SimplePicViewer.exe --mem bench\mem_usage_empty.json
+.\dist\SimplePicViewer.exe --mem docs\bench\mem_usage_empty.json
 
 # 外部采样（同真机测法）；不带参数 = 空窗口
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\mem_probe.ps1 -Exe "E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe" -WaitSec 5.5
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\mem_probe.ps1 -Exe "E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe" -AppArgs "E:\0Projects\rust_projects\picviewer\bench\mem\huge_10000x10000.jpg" -WaitSec 6
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\mem_probe.ps1 -Exe "E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe" -WaitSec 5.5
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\mem_probe.ps1 -Exe "E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer.exe" -AppArgs "E:\0Projects\rust_projects\picviewer\docs\bench\mem\huge_10000x10000.jpg" -WaitSec 6
 
-# 切图回落（样本在 bench\mem\，纯 ASCII 文件名便于命令行传参）
-.\dist\SimplePicViewer.exe --mem bench\mem_switch.json bench\mem\small_3840x1200.jpg bench\mem\big_8000x8000.jpg bench\mem\huge_10000x10000.jpg bench\mem\png_1920x1200.png bench\mem\small_3840x1200.jpg
+# 切图回落（样本在 docs\bench\mem\，纯 ASCII 文件名便于命令行传参）
+.\dist\SimplePicViewer.exe --mem docs\bench\mem_switch.json docs\bench\mem\small_3840x1200.jpg docs\bench\mem\big_8000x8000.jpg docs\bench\mem\huge_10000x10000.jpg docs\bench\mem\png_1920x1200.png docs\bench\mem\small_3840x1200.jpg
 
 # 对比后端（只用来量数，不发货）
 $env:WGPU_BACKEND='vulkan'; .\dist\SimplePicViewer.exe   # 空窗口 190 MB

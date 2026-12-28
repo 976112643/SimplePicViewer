@@ -1,4 +1,4 @@
-﻿# build.ps1 — 定位 iscc.exe 并编译 SimplePicViewer.iss，出包到 installer\out\。
+﻿# build.ps1 — 定位 iscc.exe 并编译 SimplePicViewer.iss，出包到 scripts\out\。
 #
 # 行为约定：
 #   - 本机已有 Inno Setup（iscc.exe 在 PATH 或常见安装目录）：直接编译出包；
@@ -6,7 +6,7 @@
 #   - 本脚本【不会】自动下载或安装 Inno Setup，也不调用 winget。
 #
 # 用法：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 
 $ErrorActionPreference = 'Stop'
 

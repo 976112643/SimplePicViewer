@@ -43,7 +43,7 @@
 - 两套主题全部颜色走 token，控件按主题分别定义：`accent_fill` #2A6BD1（主按钮底，白字 5.09）、`on_accent` 白、`accent_text`（深 #66ADFF / 浅 #175CB8）、`danger_text`（深 #FFA8A0 / 浅 #C42B1C）、`control`（深 #30343A / 浅 #C4C9D1，滑块轨道与复选框底）、`scrim` / `scrim_strong` / `crop_scrim` / `scrim_text`、`img_line`（深 #4A4F58 / 浅 #A4ACB7）、`img_halo`（深 黑 α150 / 浅 黑 α30）、`checker_a/b`（深 #2A2C31·#33363C / 浅 #FFFFFF·#E9EBEE）、`crop_guide`、`handle_fill/handle_stroke`。浅色 `text_dim` #5E656E、`border` #D0D5DB。
 - egui 0.29 的亮/暗样式槽问题：`ctx.set_visuals(v)` 会按系统主题选槽，Windows 亮主题下 egui 自带控件仍取默认浅色视觉；改为 `ctx.set_theme(ThemePreference::Dark)` 后把同一份 `style` 同时写入 `set_style_of(Theme::Dark, …)` 与 `set_style(…)`，亮/暗两套窗口外观完全由本程序 token 决定。`RichText::strong()` 取 `widgets.active.fg_stroke.color`，保持为 `text` 色，避免浅色下小标题变白。
 - 滑块统一 `.trailing_fill(true)`（填充用强调蓝），复选框勾选/悬停用主题色。
-- 对比度复核：`tools\contrast_audit.py` 计算两套主题全部文字/底色组合，**最差 4.61**（深色 `text_dim` on hover），全部 ≥ 4.5（`on_accent` on `accent_fill` 5.09、`scrim_text` 在裁切遮罩底 深 7.56 / 浅 5.49、`danger_text` on hover 深 4.88 / 浅 4.88+）。
+- 对比度复核：`scripts\contrast_audit.py` 计算两套主题全部文字/底色组合，**最差 4.61**（深色 `text_dim` on hover），全部 ≥ 4.5（`on_accent` on `accent_fill` 5.09、`scrim_text` 在裁切遮罩底 深 7.56 / 浅 5.49、`danger_text` on hover 深 4.88 / 浅 4.88+）。
 
 ### 3.2 图片边界线（`app.rs` `paint_image_border`）
 
@@ -90,7 +90,7 @@
 
 ---
 
-## 4. 实测记录（真实窗口系统截屏，`tools\live_menu.ps1`，非 `--shot`）
+## 4. 实测记录（真实窗口系统截屏，`scripts\live_menu.ps1`，非 `--shot`）
 
 窗口 1400×900 置于 (20,130)，`Settings` 现状 `theme_str=dark, first_run_done=true`。
 
@@ -102,7 +102,7 @@
 | 切换 深→浅、浅→深 | 即时生效，无需重启；`settings.json` 的 `theme_str` 随按钮改写 |
 | 跟随系统 | `theme_str=system`：`AppsUseLightTheme=0` → 整窗深色（标题栏底 (27,29,33)、画布 (20,22,25)，t41）；改回 1 → 整窗浅色（标题栏底 (246,247,249)、画布 (233,235,238)，t42）；设置页状态行显示「跟随 Windows 的应用主题；当前生效：深色/浅色。」 |
 | 浅色下各页 | 设置-常规 / 外观 / 文件关联 / 插件 / 快捷键、改尺寸、另存为、裁切、缩略图浮层、右键菜单、删除确认均按浅色 token 渲染，字符均可读 |
-| 对比度审计 | `tools\contrast_audit.py`：worst 4.61，全部 ≥ 4.5 |
+| 对比度审计 | `scripts\contrast_audit.py`：worst 4.61，全部 ≥ 4.5 |
 
 ### 4.2 边界线 & 棋盘格
 
@@ -202,9 +202,9 @@ $env:CARGO_TARGET_DIR='E:\0Projects\rust_projects\picviewer\_target'
 cargo build --release
 
 # 对比度审计 / 安装脚本自检
-python tools\contrast_audit.py
-powershell -NoProfile -ExecutionPolicy Bypass -File installer\check_installer.ps1
+python scripts\contrast_audit.py
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check_installer.ps1
 
 # 真实窗口截屏（右键菜单开在 (700,300)，点击第 15 项「全屏」）
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\live_menu.ps1 -Img demo\01_山谷.jpg -Out shots6\x.png -Steps 'm:600:200;r:700:300;l:812:801' -FullScreen -KeepOpen
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\live_menu.ps1 -Img testdata\demo\01_山谷.jpg -Out docs\shots\第三阶段\x.png -Steps 'm:600:200;r:700:300;l:812:801' -FullScreen -KeepOpen
 ```

@@ -86,7 +86,7 @@ dist\
 | 安装目录 | `{autopf}\SimplePicViewer` |
 | 配置目录 | `%APPDATA%\SimplePicViewer\settings.json` |
 | 日志 | `%TEMP%\simplepicviewer.log` |
-| 安装脚本 / 输出 | `installer\SimplePicViewer.iss` → `installer\out\SimplePicViewer-Setup-0.1.0.exe` |
+| 安装脚本 / 输出 | `scripts\SimplePicViewer.iss` → `scripts\out\SimplePicViewer-Setup-0.1.0.exe` |
 | 卸载显示名 | 简单图片查看器 |
 
 旧配置一次性迁移（实测）：新目录无配置时读 `%APPDATA%\ImageLens\settings.json` 写入新目录，之后不再触碰旧目录。验证方式——放回旧目录、删除新目录后启动，新目录生成内容与旧配置完全一致（`first_run_done=true / theme_str=dark / assoc_exts 8 项 / cache_mb=512 / max_decode_mp=320 / fit_on_open=true`），旧文件 `LastWriteTime` 保持 `2026-12-27 11:31:48` 未变。
@@ -104,9 +104,9 @@ dist\
 
 ### 5.2 Inno 脚本自检
 
-`installer\check_installer.ps1` → **PASS 44 / SKIP 0 / FAIL 0**。
+`scripts\check_installer.ps1` → **PASS 44 / SKIP 0 / FAIL 0**。
 此前 SKIP 项的原因是本轮把交付说明改名为 `使用说明.txt` 后，iss 仍引用 `dist\README.txt` 与 `dist\REPORT.md`；已改为引用 `使用说明.txt`，并补上插件目录 `dist\plugins\*` 的安装行（卸载不删该目录）。自检脚本同时修好通配符来源的判定（`plugins\*` 按父目录是否有文件判断）。
-本机未安装 iscc（无 winget），出包留给用户执行：`powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1`。
+本机未安装 iscc（无 winget），出包留给用户执行：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1`。
 
 ### 5.3 HEIC / RAW 自带解码（8/8 通过）
 
@@ -121,7 +121,7 @@ DECODE OK vendor\samples\lightning_mini.heif                            256×256
 DECODE OK vendor\src\libheif\tests\data\conformance_window_padding.heic   1×1       1.6 ms
 DECODE OK vendor\src\libheif\tests\data\clap_cropped.heic                64×64      5.7 ms
 DECODE OK vendor\samples\Canon-A570IS.CRW                              3112×2328 1961.9 ms
-DECODE OK demo\06_雪山.png                                             1920×1200   100.1 ms
+DECODE OK testdata\demo\06_雪山.png                                             1920×1200   100.1 ms
 DECODE SUMMARY files=8 err=0
 ```
 
@@ -156,7 +156,7 @@ DECODE SUMMARY files=8 err=0
 | 缩略图翻一页 32 张 | 54.73 ms | 93.15 ms |
 | 全程实际解码张数 | 44 / 1201 | 44 / 1201 |
 
-原始数据：`bench\bench2.json`、`bench\bench2_run2.json`。
+原始数据：`docs\bench\bench2.json`、`docs\bench\bench2_run2.json`。
 
 ---
 
@@ -167,7 +167,7 @@ DECODE SUMMARY files=8 err=0
 1. 首启引导卡片：https://aka.doubaocdn.com/s/78FO63SMXp
    标题栏已是「简单图片查看器」；卡片四条提示为「拖入图片 或 Ctrl+O 打开 / 滚轮缩放·拖动平移·←→ 切换 / 按 Tab 查看同目录图片 / 编辑结果另存为副本，原图不改动」，底部「跳过 / 下一步」。
 2. 放大超窗（150%）：https://aka.doubaocdn.com/s/1WVUSe4Z2L
-   `demo\01_山谷.jpg` 3840×1200，滚轮上 24 次，状态行 `3840×1200 · 1.2 MB · 150% · 1/8`，工具条贴底居中。
+   `testdata\demo\01_山谷.jpg` 3840×1200，滚轮上 24 次，状态行 `3840×1200 · 1.2 MB · 150% · 1/8`，工具条贴底居中。
 3. 缩小到 2%：https://aka.doubaocdn.com/s/rR93AJaM4f
    同一张图滚轮下 45 次，状态行 `… · 2% · 1/8`，工具条 y 位置与放大图完全一致。
 4. Tab 缩略图浮层（居中网格）：https://aka.doubaocdn.com/s/CuMxuavyXU
@@ -195,17 +195,17 @@ $env:CARGO_TARGET_DIR='E:\0Projects\rust_projects\picviewer\_target'
 cargo build --release
 
 # 解码自检（HEIC / RAW / 位图）
-.\_target\release\SimplePicViewer.exe --decode testdata\heic\iPhone风格1280x854.heic vendor\samples\Canon-A570IS.CRW demo\06_雪山.png
+.\_target\release\SimplePicViewer.exe --decode testdata\heic\iPhone风格1280x854.heic vendor\samples\Canon-A570IS.CRW testdata\demo\06_雪山.png
 
 # 插件自检
 .\_target\release\SimplePicViewer.exe --plugins testdata\sample.svg
 
 # 性能采样
-.\_target\release\SimplePicViewer.exe --bench2 bench\bench2.json testdata\huge_10000x10000.jpg
+.\_target\release\SimplePicViewer.exe --bench2 docs\bench\bench2.json testdata\huge_10000x10000.jpg
 
 # 安装脚本自检（无需 iscc）
-powershell -NoProfile -ExecutionPolicy Bypass -File installer\check_installer.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check_installer.ps1
 
 # 真实窗口截屏（含 Tab 浮层）
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\live_capture.ps1 -Img demo\01_山谷.jpg -Out shots5\thumbs_grid.png -TabOnce
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\live_capture.ps1 -Img testdata\demo\01_山谷.jpg -Out docs\shots\第二阶段\thumbs_grid.png -TabOnce
 ```

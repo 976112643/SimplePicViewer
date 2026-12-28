@@ -5,7 +5,6 @@
 # 临时测试目录与中间产物
 /_deltest
 /_deltest_bak
-/bench/stage2_work.*
 
 # 本地第三方静态库与源码树（LibRaw / libheif / libde265），不入库
 /vendor

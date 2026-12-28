@@ -17,7 +17,7 @@
 | 运行截图 4 / 设置页·文件关联 | https://aka.doubaocdn.com/s/BUdTo8stc2 |
 | 实测原始数据 | `dist\bench.json`、`dist\bench-trace.txt` |
 | 界面规范（实现依据） | `dist\UI_LAYOUT.md`（源：`docs\UI_LAYOUT.md`） |
-| 完整源码 / git 仓库 | `E:\0Projects\rust_projects\picviewer`（`src\*.rs`、`crates\plugin_api`、`tools\gen_testdata.ps1`） |
+| 完整源码 / git 仓库 | `E:\0Projects\rust_projects\picviewer`（`src\*.rs`、`crates\plugin_api`、`scripts\gen_testdata.ps1`） |
 
 截图均为程序自身渲染帧回读（`--shot` 模式，非合成图），窗口内尺寸 1400×868。
 
@@ -101,7 +101,7 @@
 2. **配置落 `%APPDATA%\ImageLens\settings.json`**：跟着用户走，不需要管理员权限。
 3. **依赖固定 eframe/egui 0.29.1 + wgpu 22.1.0 + windows 0.58**：最初按 0.38 写的代码在 0.38 上有 60+ 处根本性 API 断裂（`App::ui` 取代 `update`、`TopBottomPanel`/`Screenshot`/`CornerRadius` 等），无法凭记忆可靠适配；0.29 是稳定可用集，本阶段优先保证「能跑、能测、数据真实」。后续要升版本需整体迁移，届时单独排期。
 4. **工具条位置取「紧贴图片下沿 + 触底回落」**：既满足「不贴窗口最底、跟着图片走」，又保证图片铺满窗口时不压住状态行。
-5. **两套测试素材**：`testdata\`（合成 64MP/100MP 图，做性能）、`demo\`（系统自带真实照片，做截图与真实图验证）；全部在自建目录内，未改动你既有项目文件。
+5. **两套测试素材**：`testdata\`（合成 64MP/100MP 图，做性能）、`testdata\demo\`（系统自带真实照片，做截图与真实图验证）；全部在自建目录内，未改动你既有项目文件。
 6. **编译输出指向 `E:\0Projects\rust_projects\picviewer\_target`**：C 盘只剩约 1.5 GB，不能放默认 target。
 7. **实测脚本加 8 秒看门狗**：无人值守时最怕测一半挂住，卡住就落盘已有数据并退出，并写 `bench-trace.txt` 便于回溯。
 
@@ -124,8 +124,8 @@ E:\0Projects\rust_projects\picviewer
 ├─ src\bench.rs          # 实测指标结构（PeakWorkingSet/P50/1% low）
 ├─ src\plugins.rs        # 插件清单与解码器分派（示例插件待补）
 ├─ docs\UI_LAYOUT.md     # 界面规范全文（实现依据）
-├─ testdata\ demo\       # 两套素材
-├─ bench\ bench.json     # 实测原始数据 + trace.txt
+├─ testdata\ testdata\demo\       # 两套素材
+├─ docs\bench\ bench.json     # 实测原始数据 + trace.txt
 ├─ shots4\               # 四张运行截图（本报告用的即这一版）
 └─ dist\                 # 交付目录（exe/截图/数据/规范）
 ```
