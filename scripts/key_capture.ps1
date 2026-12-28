@@ -1,6 +1,5 @@
 param(
     [string]$Out = 'E:\0Projects\rust_projects\picviewer\docs\shots\第二阶段\shot.png',
-    [ValidateSet('tab', 'space', 'esc', 'num0', 'num1', 'left', 'right')]
     [string[]]$Send = @(),
     [int]$WaitMs = 1200
 )
@@ -42,8 +41,11 @@ if ($h -eq [IntPtr]::Zero) { throw '没有主窗口' }
 [void][K]::SetForegroundWindow($h)
 Start-Sleep -Milliseconds 400
 
-$map = @{ tab = @(0x09, 0x0F); space = @(0x20, 0x39); esc = @(0x1B, 0x01); num0 = @(0x60, 0x52); num1 = @(0x61, 0x4F); left = @(0x25, 0x4B); right = @(0x27, 0x4D) }
-foreach ($k in $Send) {
+$map = @{ tab = @(0x09, 0x0F); space = @(0x20, 0x39); esc = @(0x1B, 0x01); num0 = @(0x60, 0x52); num1 = @(0x61, 0x4F); left = @(0x25, 0x4B); right = @(0x27, 0x4D); pageup = @(0x21, 0x49); pagedown = @(0x22, 0x51); home = @(0x24, 0x47); end = @(0x23, 0x4F); del = @(0x2E, 0x53) }
+$keys = @()
+foreach ($s in $Send) { foreach ($t in ($s -split ',')) { if ($t.Trim()) { $keys += $t.Trim().ToLower() } } }
+foreach ($k in $keys) {
+    if (-not $map.ContainsKey($k)) { throw "未知键名: $k" }
     $pair = $map[$k]
     [void][K]::SetForegroundWindow($h)
     Start-Sleep -Milliseconds 200

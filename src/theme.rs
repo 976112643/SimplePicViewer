@@ -103,6 +103,14 @@ pub struct Theme {
     /// 裁切手柄填充 / 描边
     pub handle_fill: Color32,
     pub handle_stroke: Color32,
+    /// 分组卡片底（设置页、信息卡：在 `bg` 表面上抬一档）
+    pub card: Color32,
+    /// 分组卡片边框（比 `border` 淡一档）
+    pub card_border: Color32,
+    /// 滑块 / 开关旋钮填充
+    pub knob: Color32,
+    /// 弱强调底（导航选中项、开关关闭态的高亮）
+    pub accent_soft: Color32,
 }
 
 impl Theme {
@@ -136,6 +144,10 @@ impl Theme {
             crop_guide: Color32::from_white_alpha(70),
             handle_fill: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             handle_stroke: ACCENT,
+            card: Color32::from_rgb(0x25, 0x28, 0x2D),
+            card_border: Color32::from_rgb(0x34, 0x38, 0x40),
+            knob: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            accent_soft: Color32::from_rgb(0x27, 0x38, 0x52),
         }
     }
 
@@ -168,6 +180,10 @@ impl Theme {
             crop_guide: Color32::from_black_alpha(80),
             handle_fill: Color32::from_rgb(0x2A, 0x6B, 0xD1),
             handle_stroke: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            card_border: Color32::from_rgb(0xE1, 0xE5, 0xEA),
+            knob: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            accent_soft: Color32::from_rgb(0xE3, 0xEF, 0xFF),
         }
     }
 

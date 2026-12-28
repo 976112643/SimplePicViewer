@@ -160,23 +160,27 @@ fn dialog_close_btn(ui: &mut egui::Ui, theme: &Theme) -> bool {
     resp.clicked()
 }
 
-/// 全屏按钮的小图标：四角框（进入全屏）/ 内收四角（退出全屏）。
+/// 全屏按钮图标（16px 栅格手绘，线宽与齿轮/最小化/最大化/关闭同一档 1.4–1.5）：
+/// - 进入全屏：四支朝外的对角箭头（箭尖指向四角）
+/// - 退出全屏：四支朝内的对角箭头（箭尖指向中心）
+/// 相比「四个直角框」，箭头方向一眼可辨进入/退出，不会看成裁切角。
 fn paint_fullscreen_icon(p: &egui::Painter, c: Pos2, color: Color32, exit: bool) {
-    let s = Stroke::new(1.4, color);
-    let o = 6.0;
-    let l = 3.6;
-    // 四个角：进入全屏朝外，退出全屏朝内
-    let dirs = [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-    for (dx, dy) in dirs {
-        let corner = Pos2::new(c.x + dx * o, c.y + dy * o);
-        if exit {
-            // 尖角朝中心：从角点向内画两条短线
-            p.line_segment([corner, corner + Vec2::new(-dx * l, 0.0)], s);
-            p.line_segment([corner, corner + Vec2::new(0.0, -dy * l)], s);
+    let s = Stroke::new(1.5, color);
+    let r_tip = 5.6f32; // 箭尖离中心的距离
+    let r_tail = 1.5f32; // 箭尾离中心的距离
+    let head = 3.3f32; // 箭头两翼长度
+    for (dx, dy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let (tip, tail) = if exit {
+            (Pos2::new(c.x + dx * r_tail, c.y + dy * r_tail), Pos2::new(c.x + dx * r_tip, c.y + dy * r_tip))
         } else {
-            p.line_segment([corner, corner + Vec2::new(dx * l, 0.0)], s);
-            p.line_segment([corner, corner + Vec2::new(0.0, dy * l)], s);
-        }
+            (Pos2::new(c.x + dx * r_tip, c.y + dy * r_tip), Pos2::new(c.x + dx * r_tail, c.y + dy * r_tail))
+        };
+        p.line_segment([tail, tip], s);
+        // 箭翼：从箭尖朝箭尾一侧沿水平 / 垂直各回一小段，形成 90° 箭头
+        let ax = if tip.x >= tail.x { -head } else { head };
+        let ay = if tip.y >= tail.y { -head } else { head };
+        p.line_segment([tip, tip + Vec2::new(ax, 0.0)], s);
+        p.line_segment([tip, tip + Vec2::new(0.0, ay)], s);
     }
 }
 
@@ -520,6 +524,8 @@ enum Act {
     Resize,
     SaveAs,
     Slideshow,
+    Prev,
+    Next,
     // 裁切页内部动作
     RotL,
     RotR,
@@ -550,6 +556,8 @@ enum Icon {
     Resize,
     SaveAs,
     Play,
+    Prev,
+    Next,
     Gear,
 }
 
@@ -603,6 +611,8 @@ pub struct App {
     confirm_delete: Option<PathBuf>,
     /// 是否处于全屏
     fullscreen: bool,
+    /// 进入/退出全屏时的画布尺寸：窗口尺寸真正变化后，按新画布重新适应窗口居中
+    refit_for: Option<[f32; 2]>,
     /// 「跟随系统」时轮询 Windows 应用主题的计时
     theme_tick: Instant,
     /// 应用图标贴图（按尺寸分档）
@@ -632,6 +642,13 @@ pub struct App {
     shot_armed: bool,
     /// 内存自检的切图采样状态机（`--mem` 才为 Some）
     mem: Option<crate::memprobe::MemRun>,
+    /// 上一帧看到的窗口尺寸（点）
+    win_size: [f32; 2],
+    /// 最近一次窗口尺寸变化的时刻（缩放节流用）
+    resize_t: Option<Instant>,
+    /// 帧间隔采样（`PICVIEWER_FRAME_LOG=1` 时写日志，排查拖动/缩放卡顿）
+    perf_last: Option<Instant>,
+    perf_dts: Vec<f64>,
 }
 
 impl App {
@@ -723,6 +740,7 @@ impl App {
             ctx_menu: None,
             confirm_delete: None,
             fullscreen: false,
+            refit_for: None,
             theme_tick: Instant::now(),
             icon_tex: make_icon_textures(&cc.egui_ctx),
             error: None,
@@ -746,6 +764,10 @@ impl App {
             shot_pending: false,
             shot_armed: false,
             mem,
+            win_size: [0.0, 0.0],
+            resize_t: None,
+            perf_last: None,
+            perf_dts: Vec::new(),
         };
         if app.mem.is_some() {
             // 自检模式不弹首次引导，避免界面状态影响采样
@@ -765,6 +787,15 @@ impl App {
 
     fn pool(&self) -> MutexGuard<'_, TilePool> {
         self.pool.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 窗口是否刚刚改过尺寸（距上次尺寸变化不足节流窗口）——期间暂停请求新瓦片、
+    /// 控制每帧收取的瓦片数，避免边拖边缩时每帧都在造纹理导致掉帧。
+    fn resizing(&self) -> bool {
+        match self.resize_t {
+            Some(t) => (t.elapsed().as_millis() as u64) < resize_debounce_ms(),
+            None => false,
+        }
     }
 
     fn theme_pref(&self) -> ThemeMode {
@@ -890,7 +921,16 @@ impl App {
             has_alpha,
         });
         self.pool().clear();
-        self.cam = Camera::fit(dw, dh, self.fit_area());
+        // 「打开时自动适应窗口」：开 = 等比放大/缩小到完整显示（不超过 100%）；关 = 100% 居中
+        let (cw, ch) = (self.canvas.width(), self.canvas.height());
+        self.cam = if self.settings.fit_on_open || cw < 1.0 || ch < 1.0 {
+            Camera::fit(dw, dh, self.fit_area())
+        } else {
+            Camera {
+                offset: [(cw - dw as f32) * 0.5, (ch - dh as f32) * 0.5],
+                zoom: 1.0,
+            }
+        };
         self.minimap = None;
         self.worker = Some(TileWorker::new(doc.clone()));
         self.doc = Some(doc);
@@ -918,6 +958,19 @@ impl App {
         self.index = i;
         if self.bench.is_some() {
             self.switch_t0 = Some(Instant::now());
+        }
+        let p = self.files[i].clone();
+        self.open_path(p);
+    }
+
+    /// 跳到指定下标的同目录图片（越界夹到末张；与当前相同则不动）。
+    fn jump_index(&mut self, i: usize) {
+        if self.files.is_empty() {
+            return;
+        }
+        let i = i.min(self.files.len() - 1);
+        if i == self.index {
+            return;
         }
         let p = self.files[i].clone();
         self.open_path(p);
@@ -1623,23 +1676,30 @@ impl App {
                             } else if changed_h && dlg.lock {
                                 dlg.w = ((dlg.h as f32) * ow as f32 / oh as f32).round().max(1.0) as u32;
                             }
+                        if changed_w || changed_h {
+                                dlg.percent = (dlg.w as f32 / ow.max(1) as f32 * 100.0).clamp(5.0, 400.0);
+                            }
                         });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut dlg.lock, "锁定宽高比").changed() && dlg.lock {
+                        ui.add_space(4.0);
+                        if check_square(
+                            ui,
+                            if dlg.lock { Tri::On } else { Tri::Off },
+                            "锁定宽高比",
+                            &theme,
+                        )
+                        .clicked()
+                        {
+                            dlg.lock = !dlg.lock;
+                            if dlg.lock {
                                 dlg.h = ((dlg.w as f32) * oh as f32 / ow as f32).round().max(1.0) as u32;
                             }
-                            ui.add_space(12.0);
-                            let mut pct = dlg.percent;
-                            if ui
-                                .add(egui::Slider::new(&mut pct, 5.0..=400.0).suffix(" %").text("按百分比").trailing_fill(true))
-                                .changed()
-                            {
-                                dlg.percent = pct;
-                                dlg.w = ((ow as f32) * pct / 100.0).round().max(1.0) as u32;
-                                dlg.h = ((oh as f32) * pct / 100.0).round().max(1.0) as u32;
-                            }
-                        });
+                        }
+                        let mut pct = dlg.percent;
+                        if set_slider_row(ui, &theme, "按百分比", &mut pct, 5.0, 400.0, 1.0, " %") {
+                            dlg.percent = pct;
+                            dlg.w = ((ow as f32) * pct / 100.0).round().max(1.0) as u32;
+                            dlg.h = ((oh as f32) * pct / 100.0).round().max(1.0) as u32;
+                        }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("重采样").size(12.0).color(theme.text_dim));
@@ -1668,15 +1728,19 @@ impl App {
                             .color(theme.text_dim),
                         );
                         ui.add_space(10.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if btn_primary(ui, "另存为…", &theme).clicked() {
-                                go_save = true;
-                            }
-                            ui.add_space(4.0);
-                            if btn_secondary(ui, "取消", &theme).clicked() {
-                                close = true;
-                            }
-                        });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), CTRL_H),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if btn_primary(ui, "另存为…", &theme).clicked() {
+                                    go_save = true;
+                                }
+                                ui.add_space(4.0);
+                                if btn_secondary(ui, "取消", &theme).clicked() {
+                                    close = true;
+                                }
+                            },
+                        );
                     });
             });
 
@@ -1792,20 +1856,54 @@ impl App {
                                         }
                                     }
                                 });
-                            let is_jpeg = matches!(encode::WRITE_EXTS[dlg.fmt], "jpg" | "tif");
-                            ui.add_space(10.0);
-                            ui.add_enabled(
-                                is_jpeg,
-                                egui::Slider::new(&mut dlg.quality, 30..=100).text("质量").trailing_fill(true),
+                            });
+                        let ext_now = encode::WRITE_EXTS[dlg.fmt];
+                        // 有损格式（JPEG / TIFF-JPEG / 有损 WebP）才给质量滑块
+                        if matches!(ext_now, "jpg" | "tif" | "webp") {
+                            ui.add_space(8.0);
+                            let mut q = dlg.quality as f32;
+                            if set_slider_row(ui, &theme, "质量", &mut q, 30.0, 100.0, 1.0, "") {
+                                dlg.quality = q.round().clamp(30.0, 100.0) as u8;
+                            }
+                            if ext_now == "webp" {
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new("WebP：100 为无损压缩，其余为有损压缩")
+                                        .size(10.5)
+                                        .color(theme.text_dim),
+                                );
+                            }
+                        } else {
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new("该格式为无损或索引色存储，无需设置质量")
+                                    .size(10.5)
+                                    .color(theme.text_dim),
                             );
-                        });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let is_jpeg = matches!(encode::WRITE_EXTS[dlg.fmt], "jpg");
-                            ui.add_enabled(is_jpeg, egui::Checkbox::new(&mut dlg.keep_exif, "保留 EXIF（Orientation 强制写 1）"));
-                            ui.add_space(10.0);
-                            ui.add_enabled(is_jpeg, egui::Checkbox::new(&mut dlg.keep_icc, "保留 ICC 色彩配置"));
-                        });
+                        }
+                        if ext_now == "jpg" {
+                            ui.add_space(4.0);
+                            if check_square(
+                                ui,
+                                if dlg.keep_exif { Tri::On } else { Tri::Off },
+                                "保留 EXIF（Orientation 强制写 1）",
+                                &theme,
+                            )
+                            .clicked()
+                            {
+                                dlg.keep_exif = !dlg.keep_exif;
+                            }
+                            if check_square(
+                                ui,
+                                if dlg.keep_icc { Tri::On } else { Tri::Off },
+                                "保留 ICC 色彩配置",
+                                &theme,
+                            )
+                            .clicked()
+                            {
+                                dlg.keep_icc = !dlg.keep_icc;
+                            }
+                        }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("目录").size(12.0).color(theme.text_dim));
@@ -1842,15 +1940,19 @@ impl App {
                             .color(theme.text_dim),
                         );
                         ui.add_space(10.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if btn_primary(ui, "保存", &theme).clicked() {
-                                do_save = true;
-                            }
-                            ui.add_space(4.0);
-                            if btn_secondary(ui, "取消", &theme).clicked() {
-                                close = true;
-                            }
-                        });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), CTRL_H),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if btn_primary(ui, "保存", &theme).clicked() {
+                                    do_save = true;
+                                }
+                                ui.add_space(4.0);
+                                if btn_secondary(ui, "取消", &theme).clicked() {
+                                    close = true;
+                                }
+                            },
+                        );
                     });
             });
 
@@ -2023,6 +2125,7 @@ impl App {
         }
         if toggle_fs {
             self.fullscreen = !self.fullscreen;
+            self.refit_for = Some([self.canvas.width(), self.canvas.height()]);
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
         if open_settings {
@@ -2050,6 +2153,19 @@ impl App {
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
                 self.canvas = rect;
+                // 全屏切换后画布尺寸变了：按新画布重新适应窗口（居中显示，不再沿用旧偏移）
+                if let Some(old) = self.refit_for {
+                    if (rect.width() - old[0]).abs() > 1.0 || (rect.height() - old[1]).abs() > 1.0 {
+                        self.refit_for = None;
+                        if let Some(d) = &self.doc {
+                            let (w, h) = match &self.work {
+                                Some(k) => (k.w, k.h),
+                                None => (d.width, d.height),
+                            };
+                            self.cam = Camera::fit(w, h, self.fit_area());
+                        }
+                    }
+                }
                 let resp = ui.allocate_rect(rect, Sense::click_and_drag());
 
                 // 超窗时右下角的小地图（鸟瞰图）：先算好矩形，命中它时画布不做平移 / 缩放 / 点击
@@ -2134,7 +2250,7 @@ impl App {
                         self.exit_crop();
                     }
                 }
-                if !self.typing() && !self.show_thumbs && self.mode == Mode::View {
+                if self.arrow_nav_allowed() {
                     if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
                         self.next(1);
                     }
@@ -2148,6 +2264,29 @@ impl App {
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Num1)) {
                         self.zoom_to(1.0);
+                    }
+                    // PageUp / PageDown 同样上/下一张（循环），Home / End 跳到首张 / 末张
+                    if ui.input(|i| i.key_pressed(egui::Key::PageUp)) {
+                        self.next(-1);
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::PageDown)) {
+                        self.next(1);
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Home)) {
+                        self.jump_index(0);
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::End)) {
+                        self.jump_index(usize::MAX);
+                    }
+                    // Ctrl+C 复制当前显示图到剪贴板；Delete 删除当前图（先弹二次确认）
+                    if ui.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::C))
+                    {
+                        self.copy_image_to_clipboard();
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+                        if let Some(d) = &self.doc {
+                            self.confirm_delete = Some(d.path.clone());
+                        }
                     }
                 }
                 // Ctrl+O：弹系统文件选择框打开图片（与空态「打开图片」按钮同一入口）
@@ -2224,15 +2363,20 @@ impl App {
                     if self.full_quality_at.is_none() && ready {
                         self.full_quality_at = Some(Instant::now());
                     }
-                    if let Some(w) = &mut self.worker {
-                        let pool = pool_arc.lock().unwrap_or_else(|e| e.into_inner());
-                        for k in &need {
-                            if !pool.contains(k) {
-                                w.request(*k);
+                    // 缩放中暂停请求新瓦片（等尺寸稳定后一次补齐），避免边拖边缩时瓦片生成/上传风暴
+                    if !self.resizing() {
+                        if let Some(w) = &mut self.worker {
+                            let pool = pool_arc.lock().unwrap_or_else(|e| e.into_inner());
+                            for k in &need {
+                                if !pool.contains(k) {
+                                    w.request(*k);
+                                }
                             }
                         }
                     }
-                    if self.worker.as_ref().map(|w| w.inflight_count() > 0).unwrap_or(false) {
+                    if self.worker.as_ref().map(|w| w.inflight_count() > 0).unwrap_or(false)
+                        && !self.resizing()
+                    {
                         ctx.request_repaint();
                     }
                     // 超窗小地图（鸟瞰）：整图缩略 + 当前视口矩形，可拖动定位
@@ -2404,6 +2548,19 @@ impl App {
         }
     }
 
+    /// ←/→ 切上一张/下一张（首尾循环）是否允许：看图模式、没在输入文字、没有弹窗 / 浮层 / 菜单 / 引导 / 确认框。
+    fn arrow_nav_allowed(&self) -> bool {
+        !self.typing()
+            && !self.show_thumbs
+            && !self.show_settings
+            && self.mode == Mode::View
+            && self.resize_dlg.is_none()
+            && self.save_dlg.is_none()
+            && self.wizard.is_none()
+            && self.confirm_delete.is_none()
+            && self.ctx_menu.is_none()
+    }
+
     /// 右键菜单是否允许弹出：看图模式、有图、没有弹窗 / 浮层 / 引导。
     fn ctx_menu_allowed(&self) -> bool {
         self.doc.is_some()
@@ -2521,8 +2678,11 @@ impl App {
         let queue = self.rs.queue.clone();
         let frame_no = self.frame_no;
         let mut got = false;
+        // 缩放期间每帧只收 1 块（否则 8×1MB 的格式转换 + 建纹理会把帧时间拉爆）；平时 4 块
+        let resizing = self.resizing();
+        let budget = if resizing { 1 } else { 4 };
         if let Some(w) = &mut self.worker {
-            let results = w.poll(8);
+            let results = w.poll(budget);
             if !results.is_empty() {
                 let mut pool = pool_arc.lock().unwrap_or_else(|e| e.into_inner());
                 for r in results {
@@ -2531,8 +2691,17 @@ impl App {
                 got = true;
             }
             if w.inflight_count() > 0 {
-                ctx.request_repaint();
+                // 瓦片线程还在算：稍后再收，不要空转满帧率重绘
+                ctx.request_repaint_after(std::time::Duration::from_millis(if resizing { 12 } else { 4 }));
             }
+        }
+        if resizing {
+            // 缩放还没停：等节流窗口结束后再补瓦片，这期间只维持窗口本身顺滑重绘
+            let left = match self.resize_t {
+                Some(t) => resize_debounce_ms().saturating_sub(t.elapsed().as_millis() as u64),
+                None => 0,
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(left.max(1)));
         }
         if got {
             ctx.request_repaint();
@@ -2574,7 +2743,9 @@ impl App {
         }
         let theme = self.theme;
         let has_doc = self.doc.is_some();
-        let items: [ToolItem; 8] = [
+        let can_step = self.files.len() > 1;
+        let items: [ToolItem; 10] = [
+            ToolItem { act: Act::Prev, icon: Icon::Prev, label: "上一张", hint: "上一张（←，目录内循环）", enabled: can_step },
             ToolItem { act: Act::Fit, icon: Icon::Fit, label: "适应窗口", hint: "适应窗口（0）", enabled: has_doc },
             ToolItem { act: Act::OneToOne, icon: Icon::Ratio, label: "1:1", hint: "1:1（1）", enabled: has_doc },
             ToolItem { act: Act::Rotate, icon: Icon::Rotate, label: "旋转", hint: "顺时针旋转 90°（Ctrl+Z 可撤销）", enabled: has_doc },
@@ -2583,11 +2754,13 @@ impl App {
             ToolItem { act: Act::Resize, icon: Icon::Resize, label: "改尺寸", hint: "修改尺寸", enabled: has_doc },
             ToolItem { act: Act::SaveAs, icon: Icon::SaveAs, label: "另存为", hint: "另存为（永不覆盖原图）", enabled: has_doc },
             ToolItem { act: Act::Slideshow, icon: Icon::Play, label: "幻灯片", hint: "幻灯片", enabled: false },
+            ToolItem { act: Act::Next, icon: Icon::Next, label: "下一张", hint: "下一张（→，目录内循环）", enabled: can_step },
         ];
 
         let avail = (ctx.screen_rect().width() - 32.0).max(120.0);
-        let full_w = 8.0 * 50.0 + 20.0;
-        let icon_w = 8.0 * 38.0 + 20.0;
+        let n_items = items.len() as f32;
+        let full_w = n_items * 50.0 + 20.0;
+        let icon_w = n_items * 38.0 + 20.0;
         let labels = avail >= full_w;
         let overflow = avail < icon_w;
 
@@ -2606,7 +2779,22 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             let keep = if overflow { items.len() - 3 } else { items.len() };
-                            for it in items.iter().take(keep) {
+                            for (i, it) in items.iter().take(keep).enumerate() {
+                                // 上一张 / 下一张分列两端：用 1px 竖线跟中间的功能组隔开
+                                if i == 1 || i == items.len() - 1 {
+                                    let (sr, _) = ui.allocate_exact_size(
+                                        Vec2::new(9.0, 24.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(
+                                            Pos2::new(sr.center().x - 0.5, sr.center().y - 9.0),
+                                            Vec2::new(1.0, 18.0),
+                                        ),
+                                        Rounding::ZERO,
+                                        theme.card_border,
+                                    );
+                                }
                                 if tool_button(ui, it, &theme, labels).clicked() && it.enabled {
                                     pending = Some(it.act);
                                 }
@@ -2645,6 +2833,8 @@ impl App {
 
         if let Some(a) = pending {
             match a {
+                Act::Prev => self.next(-1),
+                Act::Next => self.next(1),
                 Act::Fit => {
                     if let Some(d) = self.doc.clone() {
                         self.cam = Camera::fit(d.width, d.height, self.fit_area());
@@ -2670,7 +2860,7 @@ impl App {
         }
     }
 
-    // ---------------- 设置（独立居中弹窗：左侧分类 + 右侧内容 + 底部按钮） ----------------
+// ---------------- 设置（独立居中弹窗：左侧分类导航 + 右侧分组卡片 + 底部操作栏） ----------------
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
             return;
@@ -2678,12 +2868,12 @@ impl App {
         const CATS: [&str; 5] = ["常规", "文件关联", "外观", "插件", "快捷键"];
         let theme = self.theme;
         let screen = ctx.screen_rect();
-        // 紧凑弹窗：宽不超过 760、高不超过 560，小窗口时按屏幕留边缩放
-        let w = (screen.width() * 0.74).min(760.0).max(360.0).min(screen.width() - 40.0);
-        let h = (screen.height() * 0.68).min(560.0).max(320.0).min(screen.height() - 40.0);
-        let header_h = 46.0;
-        let footer_h = 52.0;
-        let side_w = 136.0;
+        // 弹窗：宽不超过 820、高不超过 600，小窗口时按屏幕留边缩放
+        let w = (screen.width() * 0.78).min(820.0).max(360.0).min(screen.width() - 40.0);
+        let h = (screen.height() * 0.72).min(600.0).max(340.0).min(screen.height() - 40.0);
+        let header_h = 52.0;
+        let footer_h = 56.0;
+        let side_w = 172.0;
         let mut close = false;
         let mut reset = false;
 
@@ -2703,19 +2893,24 @@ impl App {
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                surface_frame(&theme, R_SURF)
+                egui::Frame::none()
+                    .fill(theme.bg)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .rounding(Rounding::same(R_SURF))
+                    .shadow(surface_shadow(&theme))
                     .inner_margin(egui::Margin::same(0.0))
                     .show(ui, |ui| {
                         ui.set_width(w);
                         ui.set_height(h);
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
                         // 页头
                         ui.allocate_ui_with_layout(
                             Vec2::new(w, header_h),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
-                                ui.add_space(18.0);
-                                let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                match self.pick_icon_tex(16.0, ui.ctx().pixels_per_point()).cloned() {
+                                ui.add_space(20.0);
+                                let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                                match self.pick_icon_tex(20.0, ui.ctx().pixels_per_point()).cloned() {
                                     Some(t) => {
                                         ui.painter().image(
                                             t.id(),
@@ -2726,12 +2921,9 @@ impl App {
                                     }
                                     None => paint_app_icon(ui.painter(), ir, &theme),
                                 }
-                                ui.add_space(4.0);
+                                ui.add_space(8.0);
                                 ui.label(
-                                    egui::RichText::new("设置")
-                                        .size(14.0)
-                                        .strong()
-                                        .color(theme.text),
+                                    egui::RichText::new("设置").size(16.0).strong().color(theme.text),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -2758,16 +2950,21 @@ impl App {
                             egui::Layout::left_to_right(egui::Align::Min),
                             |ui| {
                                 ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                // 左侧导航
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(side_w, body_h),
                                     egui::Layout::top_down(egui::Align::Min),
                                     |ui| {
-                                        ui.add_space(10.0);
+                                        ui.add_space(14.0);
                                         for (i, name) in CATS.iter().enumerate() {
                                             let sel = self.settings_cat == i;
                                             let (r, resp) = ui.allocate_exact_size(
-                                                Vec2::new(side_w, 32.0),
+                                                Vec2::new(side_w, 38.0),
                                                 Sense::click(),
+                                            );
+                                            let item = Rect::from_min_size(
+                                                Pos2::new(r.left() + 10.0, r.top() + 3.0),
+                                                Vec2::new(side_w - 20.0, r.height() - 6.0),
                                             );
                                             if resp.hovered() {
                                                 ui.ctx().set_cursor_icon(
@@ -2776,29 +2973,44 @@ impl App {
                                             }
                                             if sel {
                                                 ui.painter().rect_filled(
-                                                    Rect::from_min_size(
-                                                        Pos2::new(r.left() + 8.0, r.top() + 2.0),
-                                                        Vec2::new(side_w - 16.0, r.height() - 4.0),
-                                                    ),
+                                                    item,
                                                     Rounding::same(R_ITEM),
-                                                    theme.hover,
+                                                    theme.accent_soft,
                                                 );
-                                                // 左侧 3px 强调条
                                                 ui.painter().rect_filled(
                                                     Rect::from_min_size(
-                                                        Pos2::new(r.left() + 8.0, r.top() + 8.0),
-                                                        Vec2::new(3.0, r.height() - 16.0),
+                                                        Pos2::new(item.left(), item.center().y - 8.0),
+                                                        Vec2::new(3.0, 16.0),
                                                     ),
                                                     Rounding::same(1.5),
                                                     theme.accent,
                                                 );
+                                            } else if resp.hovered() {
+                                                ui.painter().rect_filled(
+                                                    item,
+                                                    Rounding::same(R_ITEM),
+                                                    theme.hover,
+                                                );
                                             }
+                                            let fg = if sel {
+                                                theme.accent_text
+                                            } else if resp.hovered() {
+                                                theme.text
+                                            } else {
+                                                theme.text_dim
+                                            };
+                                            paint_set_nav_icon(
+                                                ui.painter(),
+                                                Pos2::new(item.left() + 22.0, item.center().y),
+                                                i,
+                                                fg,
+                                            );
                                             ui.painter().text(
-                                                Pos2::new(r.left() + 22.0, r.center().y),
+                                                Pos2::new(item.left() + 38.0, item.center().y),
                                                 Align2::LEFT_CENTER,
                                                 *name,
-                                                FontId::proportional(12.5),
-                                                if sel { theme.accent_text } else { theme.text },
+                                                FontId::proportional(13.0),
+                                                fg,
                                             );
                                             if resp.clicked() {
                                                 self.settings_cat = i;
@@ -2819,15 +3031,20 @@ impl App {
                                     egui::Layout::top_down(egui::Align::Min),
                                     |ui| {
                                         egui::Frame::none()
-                                            .inner_margin(egui::Margin::symmetric(20.0, 0.0))
+                                            .inner_margin(egui::Margin {
+                                                left: 22.0,
+                                                right: 22.0,
+                                                top: 0.0,
+                                                bottom: 0.0,
+                                            })
                                             .show(ui, |ui| {
-                                                ui.set_width((content_w - 40.0).max(120.0));
+                                                ui.set_width((content_w - 44.0).max(120.0));
                                                 egui::ScrollArea::vertical()
                                                     .id_salt("settings_scroll")
                                                     .max_height(body_h)
                                                     .auto_shrink([false, false])
                                                     .show(ui, |ui| {
-                                                        ui.add_space(12.0);
+                                                        ui.add_space(16.0);
                                                         match self.settings_cat {
                                                             0 => self.cat_general(ui),
                                                             1 => self.assoc_section(ui),
@@ -2835,7 +3052,7 @@ impl App {
                                                             3 => self.cat_plugins(ui),
                                                             _ => cat_shortcuts(ui, &theme),
                                                         }
-                                                        ui.add_space(14.0);
+                                                        ui.add_space(16.0);
                                                     });
                                             });
                                     },
@@ -2851,16 +3068,27 @@ impl App {
                         );
                         ui.allocate_ui_with_layout(
                             Vec2::new(w, footer_h),
-                            egui::Layout::right_to_left(egui::Align::Center),
+                            egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
-                                ui.add_space(16.0);
-                                if btn_primary(ui, "完成", &theme).clicked() {
-                                    close = true;
-                                }
-                                ui.add_space(8.0);
-                                if btn_secondary(ui, "恢复默认", &theme).clicked() {
-                                    reset = true;
-                                }
+                                ui.add_space(20.0);
+                                ui.label(
+                                    egui::RichText::new("修改立即生效并自动保存")
+                                        .size(11.0)
+                                        .color(theme.text_dim),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add_space(16.0);
+                                        if btn_primary(ui, "完成", &theme).clicked() {
+                                            close = true;
+                                        }
+                                        ui.add_space(8.0);
+                                        if btn_secondary(ui, "恢复默认", &theme).clicked() {
+                                            reset = true;
+                                        }
+                                    },
+                                );
                             },
                         );
                     });
@@ -2881,117 +3109,160 @@ impl App {
 
     fn cat_general(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
-        ui.label(egui::RichText::new("常规").strong());
-        ui.add_space(4.0);
-        let mut mb = self.settings.cache_mb as f32;
-        if ui
-            .add(
-                egui::Slider::new(&mut mb, 128.0..=2048.0)
-                    .suffix(" MB")
-                    .text("瓦片纹理池上限")
-                    .trailing_fill(true),
-            )
-            .changed()
-        {
-            self.settings.cache_mb = mb as u64;
-            let _ = self.settings.save();
-        }
-        let mut mp = self.settings.max_decode_mp;
-        if ui
-            .add(
-                egui::Slider::new(&mut mp, 32..=800)
-                    .suffix(" MP")
-                    .text("单图解码上限")
-                    .trailing_fill(true),
-            )
-            .changed()
-        {
-            self.settings.max_decode_mp = mp;
-            let _ = self.settings.save();
-        }
-        let mut fit = self.settings.fit_on_open;
-        if ui.checkbox(&mut fit, "打开时自动适应窗口").changed() {
-            self.settings.fit_on_open = fit;
-            let _ = self.settings.save();
-        }
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(format!("设置文件：{}", crate::settings::path().display()))
-                .size(10.5)
-                .color(theme.text_dim),
-        );
+        set_section_label(ui, &theme, "缓存与解码");
+        set_card(ui, &theme, |ui| {
+            let mut mb = self.settings.cache_mb as f32;
+            if set_slider_row(ui, &theme, "瓦片纹理池上限", &mut mb, 128.0, 2048.0, 16.0, " MB") {
+                self.settings.cache_mb = mb.round() as u64;
+                let _ = self.settings.save();
+            }
+            set_divider(ui, &theme);
+            let mut mp = self.settings.max_decode_mp as f32;
+            if set_slider_row(ui, &theme, "单图解码上限", &mut mp, 32.0, 800.0, 8.0, " MP") {
+                self.settings.max_decode_mp = mp.round() as u32;
+                let _ = self.settings.save();
+            }
+            ui.add_space(6.0);
+            set_hint(ui, &theme, "瓦片池越大，来回切换大图越顺滑，占用内存越多；超过解码上限的图片会提示并拒绝打开。");
+        });
+        set_section_label(ui, &theme, "打开");
+        set_card(ui, &theme, |ui| {
+            let mut fit = self.settings.fit_on_open;
+            if set_toggle_row(
+                ui,
+                &theme,
+                "打开时自动适应窗口",
+                "打开图片后缩放到完整显示在画布内（不放大超过 100%）；关闭后以 100% 打开",
+                &mut fit,
+            ) {
+                self.settings.fit_on_open = fit;
+                let _ = self.settings.save();
+            }
+        });
+        set_section_label(ui, &theme, "存储位置");
+        set_card(ui, &theme, |ui| {
+            let (r, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+            ui.painter().text(
+                Pos2::new(r.left() + 1.0, r.center().y - 8.0),
+                Align2::LEFT_CENTER,
+                "设置文件",
+                FontId::proportional(13.0),
+                theme.text,
+            );
+            let path = crate::settings::path().display().to_string();
+            ui.painter().with_clip_rect(r).text(
+                Pos2::new(r.left() + 1.0, r.center().y + 9.0),
+                Align2::LEFT_CENTER,
+                path,
+                FontId::proportional(11.0),
+                theme.text_dim,
+            );
+        });
     }
 
     fn cat_appearance(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
-        ui.label(egui::RichText::new("主题").strong());
-        ui.add_space(6.0);
         let cur = self.theme_pref();
         let mut pick = cur;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for m in [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light] {
-                let sel = cur == m;
-                let btn = egui::Button::new(
-                    egui::RichText::new(m.label()).size(12.0).color(if sel {
-                        theme.accent_text
-                    } else {
-                        theme.text
-                    }),
-                )
-                .fill(if sel { theme.hover } else { Color32::TRANSPARENT })
-                .stroke(Stroke::new(1.0, if sel { theme.accent_text } else { theme.border }))
-                .rounding(Rounding::same(6.0))
-                .min_size(Vec2::new(88.0, 28.0));
-                if ui.add(btn).clicked() {
-                    pick = m;
-                }
+        set_section_label(ui, &theme, "主题");
+        set_card(ui, &theme, |ui| {
+            let modes = [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light];
+            let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
+            let sel = match cur {
+                ThemeMode::System => 0,
+                ThemeMode::Dark => 1,
+                ThemeMode::Light => 2,
+            };
+            if let Some(i) = set_segmented(ui, &theme, &labels, sel) {
+                pick = modes[i];
             }
+            ui.add_space(10.0);
+            let eff = if theme.is_light() { "浅色" } else { "深色" };
+            let note = match pick {
+                ThemeMode::System => format!("跟随 Windows 的应用主题；当前生效：{eff}。"),
+                ThemeMode::Dark => "始终使用深色主题。".to_string(),
+                ThemeMode::Light => "始终使用浅色主题。".to_string(),
+            };
+            set_hint(ui, &theme, &note);
         });
         if pick != cur {
             self.set_theme_pref(ui.ctx(), pick);
         }
-        ui.add_space(8.0);
-        let eff = if theme.is_light() { "浅色" } else { "深色" };
-        let note = match pick {
-            ThemeMode::System => format!("跟随 Windows 的应用主题；当前生效：{eff}。"),
-            ThemeMode::Dark => "当前生效：深色。".to_string(),
-            ThemeMode::Light => "当前生效：浅色。".to_string(),
-        };
-        ui.label(egui::RichText::new(note).size(11.0).color(theme.text_dim));
+        set_section_label(
+            ui,
+            &theme,
+            &format!("界面预览（{}）", if theme.is_light() { "浅色" } else { "深色" }),
+        );
+        set_card(ui, &theme, |ui| {
+            paint_theme_preview(ui, &theme);
+        });
     }
 
     fn cat_plugins(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
-        ui.label(egui::RichText::new("插件").strong());
-        ui.add_space(4.0);
-        if self.plugins.plugins.is_empty() {
-            ui.label(
-                egui::RichText::new("未发现插件。将插件放入 plugins\\<id>\\plugin.toml 后重启即可加载。")
-                .size(11.0)
-                .color(theme.text_dim),
-            );
-        }
         let mut changes: Vec<(String, bool)> = Vec::new();
-        for p in &self.plugins.plugins {
-            let mut on = self.settings.plugin_on(&p.manifest.id, p.manifest.enabled_by_default);
-            let label = format!("{}  v{}  [{}]", p.manifest.name, p.manifest.version, p.manifest.kind);
-            if ui.checkbox(&mut on, label).changed() {
-                changes.push((p.manifest.id.clone(), on));
-            }
+        set_section_label(ui, &theme, "已加载插件");
+        if self.plugins.plugins.is_empty() {
+            set_card(ui, &theme, |ui| {
+                let (r, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+                ui.painter().text(
+                    Pos2::new(r.left() + 1.0, r.center().y - 9.0),
+                    Align2::LEFT_CENTER,
+                    "未发现插件",
+                    FontId::proportional(13.0),
+                    theme.text,
+                );
+                ui.painter().text(
+                    Pos2::new(r.left() + 1.0, r.center().y + 9.0),
+                    Align2::LEFT_CENTER,
+                    "将插件放入 plugins\\<id>\\plugin.toml 后重启即可加载",
+                    FontId::proportional(11.0),
+                    theme.text_dim,
+                );
+            });
+        } else {
+            set_card(ui, &theme, |ui| {
+                for (i, p) in self.plugins.plugins.iter().enumerate() {
+                    if i > 0 {
+                        set_divider(ui, &theme);
+                    }
+                    let mut on = self.settings.plugin_on(&p.manifest.id, p.manifest.enabled_by_default);
+                    let sub = format!("v{} · {}", p.manifest.version, p.manifest.kind);
+                    if set_toggle_row(ui, &theme, &p.manifest.name, &sub, &mut on) {
+                        changes.push((p.manifest.id.clone(), on));
+                    }
+                }
+            });
         }
         for (id, on) in changes {
             self.settings.plugin_enabled.insert(id, on);
             let _ = self.settings.save();
         }
-        for (id, why) in &self.plugins.skipped {
-            ui.label(
-                egui::RichText::new(format!("跳过 {id}：{why}")).size(10.5).color(theme.text_dim),
-            );
+        if !self.plugins.skipped.is_empty() {
+            set_section_label(ui, &theme, "已跳过");
+            set_card(ui, &theme, |ui| {
+                for (i, (id, why)) in self.plugins.skipped.iter().enumerate() {
+                    if i > 0 {
+                        set_divider(ui, &theme);
+                    }
+                    let (r, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 28.0),
+                        Sense::hover(),
+                    );
+                    ui.painter().text(
+                        Pos2::new(r.left() + 1.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("{id}：{why}"),
+                        FontId::proportional(12.0),
+                        theme.text_dim,
+                    );
+                }
+            });
         }
     }
-
-    /// 文件关联分区：方形复选框（首行三态全选）+ 每行右侧当前默认程序。
+/// 文件关联分区：分组卡片（首行三态全选 + 每组一行右侧当前默认程序）。
     fn assoc_section(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
         let groups = crate::assoc::FORMAT_GROUPS;
@@ -3010,88 +3281,96 @@ impl App {
         };
         let mut pending: Option<Vec<String>> = None;
 
-        ui.label(egui::RichText::new("文件关联").strong());
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if check_square(ui, all_state, "全选", &theme).clicked() {
-                pending = Some(if all_state == Tri::On {
-                    Vec::new()
-                } else {
-                    groups.iter().flat_map(|g| g.exts.iter().map(|e| e.to_string())).collect()
-                });
-            }
-            ui.label(
-                egui::RichText::new(format!("已选 {} / {}", sel, total))
-                    .size(11.0)
-                    .color(theme.text_dim),
-            );
-        });
-        for g in groups {
+        set_section_label(ui, &theme, "格式");
+        set_card(ui, &theme, |ui| {
             ui.horizontal(|ui| {
-                let on = g.exts.iter().all(|e| exts.iter().any(|x| x == e));
-                let st = if on {
-                    Tri::On
-                } else if g.exts.iter().any(|e| exts.iter().any(|x| x == e)) {
-                    Tri::Mixed
-                } else {
-                    Tri::Off
-                };
-                let label = format!(
-                    "{}（{}）",
-                    g.label,
-                    g.exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join("/")
-                );
-                if check_square(ui, st, &label, &theme).clicked() {
-                    let mut e2 = exts.clone();
-                    if on {
-                        e2.retain(|x| !g.exts.contains(&x.as_str()));
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if check_square(ui, all_state, "全选", &theme).clicked() {
+                    pending = Some(if all_state == Tri::On {
+                        Vec::new()
                     } else {
-                        for e in g.exts {
-                            if !e2.iter().any(|x| x == e) {
-                                e2.push((*e).to_string());
-                            }
-                        }
-                    }
-                    pending = Some(e2);
+                        groups.iter().flat_map(|g| g.exts.iter().map(|e| e.to_string())).collect()
+                    });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(2.0);
                     ui.label(
-                        egui::RichText::new(crate::assoc::current_default_label(g.exts))
-                            .size(11.0)
+                        egui::RichText::new(format!("已选 {} / {}", sel, total))
+                            .size(11.5)
                             .color(theme.text_dim),
                     );
                 });
             });
-        }
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(
-                "勾选 = 点「设为默认」时一并发起关联请求（由你在系统弹窗里勾「始终使用」）；取消勾选 = 不再为该格式注册 ProgID 与右键项，并清理已注册项。",
-            )
-            .size(10.5)
-            .color(theme.text_dim),
-        );
-        ui.label(
-            egui::RichText::new(
-                "程序无法单方面把默认还给别的程序（UserChoice 有哈希保护）；取消勾选后如果本程序仍是当前默认，需到系统设置里改回。",
-            )
-            .size(10.5)
-            .color(theme.danger_text),
-        );
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let label = format!("设为默认（已选 {} 项）…", sel);
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new(label).color(theme.on_accent))
-                        .fill(theme.accent_fill)
-                        .stroke(Stroke::NONE),
+            for g in groups {
+                set_divider(ui, &theme);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let on = g.exts.iter().all(|e| exts.iter().any(|x| x == e));
+                    let st = if on {
+                        Tri::On
+                    } else if g.exts.iter().any(|e| exts.iter().any(|x| x == e)) {
+                        Tri::Mixed
+                    } else {
+                        Tri::Off
+                    };
+                    let label = format!(
+                        "{}（{}）",
+                        g.label,
+                        g.exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join("/")
+                    );
+                    if check_square(ui, st, &label, &theme).clicked() {
+                        let mut e2 = exts.clone();
+                        if on {
+                            e2.retain(|x| !g.exts.contains(&x.as_str()));
+                        } else {
+                            for e in g.exts {
+                                if !e2.iter().any(|x| x == e) {
+                                    e2.push((*e).to_string());
+                                }
+                            }
+                        }
+                        pending = Some(e2);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(crate::assoc::current_default_label(g.exts))
+                                .size(11.0)
+                                .color(theme.text_dim),
+                        );
+                    });
+                });
+            }
+        });
+
+        set_section_label(ui, &theme, "说明");
+        set_card(ui, &theme, |ui| {
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(
+                    "勾选 = 点「设为默认」时一并发起关联请求（由你在系统弹窗里勾「始终使用」）；取消勾选 = 不再为该格式注册 ProgID 与右键项，并清理已注册项。",
                 )
-                .clicked()
-            {
+                .size(11.0)
+                .color(theme.text_dim),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(
+                    "程序无法单方面把默认还给别的程序（UserChoice 有哈希保护）；取消勾选后如果本程序仍是当前默认，需到系统设置里改回。",
+                )
+                .size(11.0)
+                .color(theme.danger_text),
+            );
+            ui.add_space(2.0);
+        });
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let label = format!("设为默认（已选 {} 项）…", sel);
+            if btn_primary(ui, &label, &theme).clicked() {
                 self.launch_assoc_dialog();
             }
-            if ui.button("系统默认应用设置").clicked() {
+            if btn_secondary(ui, "系统默认应用设置", &theme).clicked() {
                 crate::assoc::open_default_apps_settings();
             }
         });
@@ -4401,6 +4680,49 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_no += 1;
+        // 帧间隔采样（仅排查用：环境变量 PICVIEWER_FRAME_LOG=1 时每 60 帧写一行日志）
+        if frame_log_on() {
+            let now = Instant::now();
+            if let Some(prev) = self.perf_last {
+                let dt = prev.elapsed().as_secs_f64() * 1000.0;
+                if dt < 2000.0 {
+                    self.perf_dts.push(dt);
+                }
+            }
+            self.perf_last = Some(now);
+            if self.perf_dts.len() >= 60 {
+                let mut v = std::mem::take(&mut self.perf_dts);
+                v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let n = v.len();
+                let avg = v.iter().sum::<f64>() / n as f64;
+                let win = ctx.screen_rect().size();
+                let (tiles, inflight) = match &self.worker {
+                    Some(w) => {
+                        let p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+                        (p.len(), w.inflight_count())
+                    }
+                    None => (0, 0),
+                };
+                crate::log_line(&format!(
+                    "FRAMES n={} avg={:.1} p50={:.1} p95={:.1} max={:.1} win={:.0}x{:.0} tiles={} inflight={}",
+                    n,
+                    avg,
+                    v[n / 2],
+                    v[(n as f32 * 0.95) as usize % n],
+                    v[n - 1],
+                    win.x,
+                    win.y,
+                    tiles,
+                    inflight
+                ));
+            }
+        }
+        // 跟踪窗口尺寸变化：记录「正在缩放」时刻，供瓦片请求节流使用
+        let wsz = ctx.screen_rect().size();
+        if (wsz.x - self.win_size[0]).abs() > 0.5 || (wsz.y - self.win_size[1]).abs() > 0.5 {
+            self.win_size = [wsz.x, wsz.y];
+            self.resize_t = Some(Instant::now());
+        }
         if self.frame_no == 1 {
             crate::memprobe::stage("第 1 帧 update");
         } else if self.frame_no == 2 {
@@ -4735,26 +5057,453 @@ fn human_size(b: u64) -> String {
 }
 
 fn cat_shortcuts(ui: &mut egui::Ui, theme: &Theme) {
-    ui.label(egui::RichText::new("快捷键").strong());
-    ui.add_space(4.0);
-    egui::Grid::new("keys").num_columns(2).spacing([18.0, 6.0]).show(ui, |ui| {
-        for (k, v) in [
-            ("← / →", "上一张 / 下一张"),
+    set_section_label(ui, theme, "查看与切换");
+    set_card(ui, theme, |ui| {
+        for (i, (k, v)) in [
+            ("← / →", "上一张 / 下一张（在当前目录内循环）"),
+            ("PageUp / PageDown", "上一张 / 下一张（同 ← / →）"),
+            ("Home / End", "首张 / 末张"),
             ("Tab", "缩略图画廊（按住显示 / 点按开关）"),
             ("空格", "缩略图画廊开关（备用键）"),
-            ("Ctrl+O", "打开图片…"),
-            ("Ctrl+Z / Ctrl+Shift+Z", "撤销 / 重做编辑"),
-            ("0", "适应窗口"),
-            ("1", "100%"),
             ("滚轮", "以光标为中心缩放"),
             ("拖动", "平移"),
             ("双击", "适应窗口"),
-        ] {
-            ui.label(egui::RichText::new(k).monospace().color(theme.accent_text));
-            ui.label(v);
-            ui.end_row();
+            ("0", "适应窗口"),
+            ("1", "100%"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if i > 0 {
+                set_divider(ui, theme);
+            }
+            key_row(ui, theme, k, v);
         }
     });
+    set_section_label(ui, theme, "文件与编辑");
+    set_card(ui, theme, |ui| {
+        for (i, (k, v)) in [
+            ("Ctrl+O", "打开图片…"),
+            ("Ctrl+Z", "撤销编辑"),
+            ("Ctrl+Shift+Z", "重做编辑"),
+            ("Ctrl+C", "复制当前图片到剪贴板"),
+            ("Del", "删除当前图片（二次确认）"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if i > 0 {
+                set_divider(ui, theme);
+            }
+            key_row(ui, theme, k, v);
+        }
+    });
+}
+
+// ---------------- 设置页自绘控件（全部走 Theme token，深浅主题共用一套） ----------------
+
+/// 小节标题：卡片上方一行小字。
+fn set_section_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 16.0), Sense::hover());
+    ui.painter().text(
+        Pos2::new(r.left() + 2.0, r.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(11.0),
+        theme.text_dim,
+    );
+    ui.add_space(6.0);
+}
+
+/// 分组卡片：`card` 底 + 淡边框 + 圆角 10 + 统一内边距，内容铺满整宽。
+fn set_card(ui: &mut egui::Ui, theme: &Theme, add: impl FnOnce(&mut egui::Ui)) {
+    let w = ui.available_width();
+    egui::Frame::none()
+        .fill(theme.card)
+        .stroke(Stroke::new(1.0, theme.card_border))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin { left: 16.0, right: 16.0, top: 10.0, bottom: 10.0 })
+        .show(ui, |ui| {
+            ui.set_width((w - 32.0).max(40.0));
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
+            add(ui);
+        });
+    ui.add_space(16.0);
+}
+
+/// 卡片内部分隔线（整宽 1px）。
+fn set_divider(ui: &mut egui::Ui, theme: &Theme) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 9.0), Sense::hover());
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(r.left(), r.center().y), Vec2::new(w, 1.0)),
+        Rounding::ZERO,
+        theme.card_border,
+    );
+}
+
+/// 提示文字（11px 次要色，自动换行）。
+fn set_hint(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    ui.label(egui::RichText::new(text).size(11.0).color(theme.text_dim));
+}
+
+/// 数值显示：整数不带小数点，带小数的保留 1 位。
+fn fmt_num(v: f32) -> String {
+    if (v - v.round()).abs() < 0.05 {
+        format!("{:.0}", v.round())
+    } else {
+        format!("{:.1}", v)
+    }
+}
+
+/// 自绘水平滑块核心：4px 轨道 + 强调色填充 + 圆形滑块（悬停/拖动放大并加光晕）+ 键盘可点轨道跳转。
+/// 返回是否有数值变化。`width` 为整行宽度，高度固定 24。
+fn slider_core(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    width: f32,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click_and_drag());
+    let hot = resp.hovered() || resp.dragged();
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let pad = 9.0;
+    let x0 = r.left() + pad;
+    let x1 = r.right() - pad;
+    let mut changed = false;
+    if resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let t = ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+            let raw = min + (max - min) * t;
+            let snapped = if step > 0.0 {
+                min + ((raw - min) / step).round() * step
+            } else {
+                raw
+            };
+            let v = snapped.clamp(min, max);
+            if (v - *value).abs() > 1e-4 {
+                *value = v;
+                changed = true;
+            }
+        }
+    }
+    let t = ((*value - min) / (max - min).max(1e-6)).clamp(0.0, 1.0);
+    let cy = r.center().y;
+    let track = Rect::from_min_max(Pos2::new(x0, cy - 2.0), Pos2::new(x1, cy + 2.0));
+    ui.painter().rect_filled(track, Rounding::same(2.0), theme.control);
+    let kx = x0 + (x1 - x0) * t;
+    if kx > x0 + 0.5 {
+        ui.painter().rect_filled(
+            Rect::from_min_max(track.min, Pos2::new(kx, track.max.y)),
+            Rounding::same(2.0),
+            theme.accent,
+        );
+    }
+    let kr = if hot { 8.0 } else { 7.0 };
+    if hot {
+        let halo = theme.accent.gamma_multiply(0.22);
+        ui.painter().circle_filled(Pos2::new(kx, cy), kr + 5.0, halo);
+    }
+    ui.painter().circle_filled(Pos2::new(kx, cy), kr, theme.knob);
+    ui.painter().circle_stroke(Pos2::new(kx, cy), kr, Stroke::new(2.0, theme.accent));
+    changed
+}
+
+/// 设置页滑块行：左侧标题 + 右侧数值 + 下方整宽轨道。
+fn set_slider_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    title: &str,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    unit: &str,
+) -> bool {
+    let w = ui.available_width();
+    let (hr, _) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
+    ui.painter().text(
+        Pos2::new(hr.left() + 1.0, hr.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(13.0),
+        theme.text,
+    );
+    let vtxt = format!("{}{}", fmt_num(*value), unit);
+    ui.painter().text(
+        Pos2::new(hr.right() - 1.0, hr.center().y),
+        Align2::RIGHT_CENTER,
+        vtxt,
+        FontId::proportional(12.5),
+        theme.accent_text,
+    );
+    ui.add_space(2.0);
+    slider_core(ui, theme, w, value, min, max, step)
+}
+
+/// 自绘开关（胶囊轨道 + 圆形旋钮）：开 = 强调底、旋钮靠右；关 = 控件底色 + 描边、旋钮靠左。
+fn draw_switch(p: &egui::Painter, theme: &Theme, r: Rect, on: bool, hot: bool) {
+    let rad = r.height() * 0.5;
+    let track = if on {
+        if hot {
+            mix_color(theme.accent_fill, Color32::WHITE, 0.10)
+        } else {
+            theme.accent_fill
+        }
+    } else if hot {
+        mix_color(theme.control, theme.text_dim, 0.22)
+    } else {
+        theme.control
+    };
+    p.rect_filled(r, Rounding::same(rad), track);
+    if !on {
+        p.rect_stroke(r, Rounding::same(rad), Stroke::new(1.0, theme.card_border));
+    }
+    let kr = rad - 3.0;
+    let cy = r.center().y;
+    let cx = if on { r.right() - kr - 3.0 } else { r.left() + kr + 3.0 };
+    p.circle_filled(Pos2::new(cx, cy), kr, theme.knob);
+}
+
+/// 设置页开关行：左侧标题 + 说明，右侧 40×22 开关，整行可点。
+fn set_toggle_row(ui: &mut egui::Ui, theme: &Theme, title: &str, sub: &str, on: &mut bool) -> bool {
+    let w = ui.available_width();
+    let h = if sub.is_empty() { 40.0 } else { 50.0 };
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let ty = if sub.is_empty() { r.center().y } else { r.center().y - 9.0 };
+    ui.painter().text(
+        Pos2::new(r.left() + 1.0, ty),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(13.0),
+        theme.text,
+    );
+    if !sub.is_empty() {
+        ui.painter().with_clip_rect(Rect::from_min_max(r.min, Pos2::new(r.right() - 52.0, r.max.y))).text(
+            Pos2::new(r.left() + 1.0, r.center().y + 9.0),
+            Align2::LEFT_CENTER,
+            sub,
+            FontId::proportional(11.0),
+            theme.text_dim,
+        );
+    }
+    let sw = Rect::from_min_size(Pos2::new(r.right() - 42.0, r.center().y - 11.0), Vec2::new(40.0, 22.0));
+    draw_switch(ui.painter(), theme, sw, *on, resp.hovered());
+    if resp.clicked() {
+        *on = !*on;
+        true
+    } else {
+        false
+    }
+}
+
+/// 分段选择器（三选一）：圆角槽 + 选中段强调底白字。返回本次点中的段下标。
+fn set_segmented(ui: &mut egui::Ui, theme: &Theme, labels: &[&str], sel: usize) -> Option<usize> {
+    let w = ui.available_width();
+    let (full, _) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::hover());
+    ui.painter().rect_filled(full, Rounding::same(9.0), theme.bg);
+    ui.painter().rect_stroke(full, Rounding::same(9.0), Stroke::new(1.0, theme.card_border));
+    let inner = full.shrink(3.0);
+    let n = labels.len().max(1);
+    let sw = inner.width() / n as f32;
+    let mut clicked = None;
+    for (i, l) in labels.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            Pos2::new(inner.left() + sw * i as f32, inner.top()),
+            Vec2::new(sw, inner.height()),
+        );
+        let resp = ui.interact(seg, ui.id().with(("seg", i)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if i == sel {
+            ui.painter().rect_filled(seg, Rounding::same(7.0), theme.accent_fill);
+            ui.painter().text(
+                seg.center(),
+                Align2::CENTER_CENTER,
+                *l,
+                FontId::proportional(12.5),
+                theme.on_accent,
+            );
+        } else {
+            let fg = if resp.hovered() { theme.text } else { theme.text_dim };
+            ui.painter().text(seg.center(), Align2::CENTER_CENTER, *l, FontId::proportional(12.5), fg);
+        }
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+/// 快捷键行：左侧键帽（圆角小胶囊 + 等宽字）+ 右侧说明。
+fn key_row(ui: &mut egui::Ui, theme: &Theme, key: &str, desc: &str) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::hover());
+    let galley = ui.fonts(|f| f.layout_no_wrap(key.to_owned(), FontId::monospace(11.0), theme.text));
+    let kw = (galley.size().x + 16.0).max(30.0).min(164.0);
+    let pill = Rect::from_min_size(Pos2::new(r.left() + 1.0, r.center().y - 10.0), Vec2::new(kw, 20.0));
+    ui.painter().rect_filled(pill, Rounding::same(5.0), theme.hover);
+    ui.painter().rect_stroke(pill, Rounding::same(5.0), Stroke::new(1.0, theme.card_border));
+    ui.painter().galley(
+        Pos2::new(pill.center().x - galley.size().x * 0.5, pill.center().y - galley.size().y * 0.5),
+        galley,
+        theme.text,
+    );
+    ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(r.left() + 172.0, r.min.y), r.max)).text(
+        Pos2::new(r.left() + 172.0, r.center().y),
+        Align2::LEFT_CENTER,
+        desc,
+        FontId::proportional(12.5),
+        theme.text,
+    );
+}
+
+/// 设置页左侧分类小图标（16px 栅格手绘：滑块 / 链接 / 外观 / 插件 / 键盘）。
+fn paint_set_nav_icon(p: &egui::Painter, c: Pos2, idx: usize, color: Color32) {
+    let s = Stroke::new(1.4, color);
+    match idx {
+        0 => {
+            for (dy, kx) in [(-4.5f32, -2.5f32), (0.0, 3.0), (4.5, -3.5)] {
+                p.line_segment(
+                    [Pos2::new(c.x - 6.0, c.y + dy), Pos2::new(c.x + 6.0, c.y + dy)],
+                    Stroke::new(1.2, color.gamma_multiply(0.75)),
+                );
+                p.circle_filled(Pos2::new(c.x + kx, c.y + dy), 2.0, color);
+            }
+        }
+        1 => {
+            let l = Rect::from_min_size(Pos2::new(c.x - 6.5, c.y - 2.8), Vec2::new(8.5, 5.6));
+            let r = Rect::from_min_size(Pos2::new(c.x - 2.0, c.y - 2.8), Vec2::new(8.5, 5.6));
+            p.rect_stroke(l, Rounding::same(2.8), s);
+            p.rect_stroke(r, Rounding::same(2.8), s);
+        }
+        2 => {
+            p.circle_stroke(c, 2.6, s);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                let d = Vec2::new(a.cos(), a.sin());
+                p.line_segment([c + d * 4.4, c + d * 6.0], s);
+            }
+        }
+        3 => {
+            p.line_segment([Pos2::new(c.x - 2.2, c.y - 6.0), Pos2::new(c.x - 2.2, c.y - 3.4)], s);
+            p.line_segment([Pos2::new(c.x + 2.2, c.y - 6.0), Pos2::new(c.x + 2.2, c.y - 3.4)], s);
+            p.rect_stroke(
+                Rect::from_min_size(Pos2::new(c.x - 4.2, c.y - 3.4), Vec2::new(8.4, 6.4)),
+                Rounding::same(2.0),
+                s,
+            );
+            p.line_segment([Pos2::new(c.x, c.y + 3.0), Pos2::new(c.x, c.y + 6.0)], s);
+        }
+        _ => {
+            let b = Rect::from_min_size(Pos2::new(c.x - 6.5, c.y - 4.2), Vec2::new(13.0, 8.4));
+            p.rect_stroke(b, Rounding::same(2.0), s);
+            p.line_segment(
+                [Pos2::new(c.x - 3.0, c.y + 1.4), Pos2::new(c.x + 3.0, c.y + 1.4)],
+                Stroke::new(1.2, color),
+            );
+            for kx in [-3.2f32, 0.0, 3.2] {
+                p.circle_filled(Pos2::new(c.x + kx, c.y - 1.4), 0.8, color);
+            }
+        }
+    }
+}
+
+/// 「外观」页的迷你界面预览：用当前主题 token 画一个小窗口（标题栏 + 画布 + 图片 + 浮动工具条）。
+fn paint_theme_preview(ui: &mut egui::Ui, theme: &Theme) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 118.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, Rounding::same(8.0), theme.bg);
+    p.rect_stroke(r, Rounding::same(8.0), Stroke::new(1.0, theme.card_border));
+    // 标题栏
+    let tb = Rect::from_min_size(r.min + Vec2::new(1.0, 1.0), Vec2::new(r.width() - 2.0, 21.0));
+    p.rect_filled(
+        tb,
+        Rounding { nw: 7.0, ne: 7.0, sw: 0.0, se: 0.0 },
+        theme.bar,
+    );
+    p.line_segment(
+        [Pos2::new(tb.left(), tb.bottom()), Pos2::new(tb.right(), tb.bottom())],
+        Stroke::new(1.0, theme.border),
+    );
+    p.circle_filled(Pos2::new(tb.left() + 14.0, tb.center().y), 4.0, theme.accent);
+    p.rect_filled(
+        Rect::from_min_size(Pos2::new(tb.left() + 25.0, tb.center().y - 2.5), Vec2::new(86.0, 5.0)),
+        Rounding::same(2.5),
+        theme.text_dim.gamma_multiply(0.75),
+    );
+    for k in 0..4usize {
+        let x = tb.right() - 15.0 - k as f32 * 19.0;
+        p.circle_filled(Pos2::new(x, tb.center().y), 2.4, theme.text_dim);
+    }
+    // 画布
+    let canvas = Rect::from_min_max(
+        Pos2::new(r.left() + 1.0, tb.bottom() + 1.0),
+        Pos2::new(r.right() - 1.0, r.bottom() - 1.0),
+    );
+    p.rect_filled(
+        canvas,
+        Rounding { nw: 0.0, ne: 0.0, sw: 7.0, se: 7.0 },
+        theme.canvas,
+    );
+    // 图片占位（带投影与三块配色）
+    let img = Rect::from_center_size(
+        Pos2::new(canvas.center().x, canvas.center().y - 4.0),
+        Vec2::new((canvas.width() * 0.42).min(220.0), 50.0),
+    );
+    p.rect_filled(img.translate(Vec2::new(0.0, 2.0)), Rounding::same(4.0), theme.img_shadow.gamma_multiply(0.35));
+    p.rect_filled(img, Rounding::same(4.0), theme.bar);
+    p.rect_stroke(img, Rounding::same(4.0), Stroke::new(1.0, theme.img_line));
+    let inr = img.shrink(6.0);
+    p.rect_filled(
+        Rect::from_min_max(inr.min, Pos2::new(inr.left() + inr.width() * 0.42, inr.bottom())),
+        Rounding::same(3.0),
+        theme.accent,
+    );
+    p.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(inr.left() + inr.width() * 0.46, inr.top()),
+            Pos2::new(inr.right(), inr.top() + inr.height() * 0.46),
+        ),
+        Rounding::same(3.0),
+        mix_color(theme.accent, theme.bar, 0.42),
+    );
+    p.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(inr.left() + inr.width() * 0.46, inr.top() + inr.height() * 0.54),
+            inr.max,
+        ),
+        Rounding::same(3.0),
+        mix_color(theme.accent, theme.bar, 0.70),
+    );
+    // 浮动工具条
+    let bar = Rect::from_center_size(
+        Pos2::new(canvas.center().x, r.bottom() - 17.0),
+        Vec2::new(148.0, 22.0),
+    );
+    p.rect_filled(bar.translate(Vec2::new(0.0, 2.0)), Rounding::same(11.0), theme.shadow.gamma_multiply(0.55));
+    p.rect_filled(bar, Rounding::same(11.0), theme.bar);
+    p.rect_stroke(bar, Rounding::same(11.0), Stroke::new(1.0, theme.border));
+    for k in 0..5usize {
+        let x = bar.left() + 18.0 + k as f32 * 28.0;
+        if k == 2 {
+            p.circle_filled(Pos2::new(x, bar.center().y), 4.6, theme.accent_soft);
+            p.circle_filled(Pos2::new(x, bar.center().y), 2.6, theme.accent);
+        } else {
+            p.circle_filled(Pos2::new(x, bar.center().y), 2.6, theme.text_dim);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4764,54 +5513,52 @@ enum Tri {
     Mixed,
 }
 
+/// 自绘方形复选框（支持三态）：16px 圆角方框 + 对勾 / 半选横线 + 右侧标签，整行可点。
 fn check_square(ui: &mut egui::Ui, st: Tri, label: &str, theme: &Theme) -> egui::Response {
     let font = FontId::proportional(12.5);
     let galley = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), theme.text));
-    let w = 22.0 + galley.size().x;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::click());
-    let box_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + 2.0, rect.center().y - 6.0),
-        Vec2::splat(12.0),
-    );
-    if st != Tri::Off {
-        let fill = if st == Tri::On { theme.accent_fill } else { theme.accent_fill.gamma_multiply(0.6) };
-        ui.painter().rect_filled(box_rect, Rounding::same(2.0), fill);
+    let w = 30.0 + galley.size().x;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let border = if resp.hovered() { theme.accent_text } else { theme.border };
-    ui.painter().rect_stroke(box_rect, Rounding::same(2.0), Stroke::new(1.0, border));
+    let box_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 2.0, rect.center().y - 8.0),
+        Vec2::splat(16.0),
+    );
+    let rr = Rounding::same(4.0);
     match st {
         Tri::On => {
-            ui.painter().line_segment(
-                [
-                    box_rect.left_top() + Vec2::new(2.5, 6.0),
-                    box_rect.center() + Vec2::new(-1.0, 2.5),
-                ],
-                Stroke::new(1.6, theme.on_accent),
-            );
-            ui.painter().line_segment(
-                [
-                    box_rect.center() + Vec2::new(-1.0, 2.5),
-                    box_rect.right_top() + Vec2::new(-2.0, -2.0),
-                ],
-                Stroke::new(1.6, theme.on_accent),
-            );
+            let fill = if resp.hovered() {
+                mix_color(theme.accent_fill, Color32::WHITE, 0.10)
+            } else {
+                theme.accent_fill
+            };
+            ui.painter().rect_filled(box_rect, rr, fill);
+            let c = box_rect.center();
+            let s = Stroke::new(2.0, theme.on_accent);
+            ui.painter().line_segment([Pos2::new(c.x - 3.6, c.y + 0.2), Pos2::new(c.x - 1.0, c.y + 2.8)], s);
+            ui.painter().line_segment([Pos2::new(c.x - 1.0, c.y + 2.8), Pos2::new(c.x + 3.8, c.y - 2.6)], s);
         }
         Tri::Mixed => {
+            ui.painter().rect_filled(box_rect, rr, theme.accent_soft);
+            let bd = if resp.hovered() { theme.accent } else { theme.accent_fill };
+            ui.painter().rect_stroke(box_rect, rr, Stroke::new(1.0, bd));
+            let c = box_rect.center();
             ui.painter().line_segment(
-                [
-                    box_rect.left_center() + Vec2::new(2.5, 0.0),
-                    box_rect.right_center() - Vec2::new(2.5, 0.0),
-                ],
-                Stroke::new(1.6, theme.on_accent),
+                [Pos2::new(c.x - 3.6, c.y), Pos2::new(c.x + 3.6, c.y)],
+                Stroke::new(2.0, theme.accent_text),
             );
         }
-        Tri::Off => {}
+        Tri::Off => {
+            let bd = if resp.hovered() { theme.accent } else { theme.control };
+            ui.painter().rect_filled(box_rect, rr, theme.bar);
+            ui.painter().rect_stroke(box_rect, rr, Stroke::new(1.5, bd));
+        }
     }
-    ui.painter().text(
-        Pos2::new(box_rect.right() + 6.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
+    ui.painter().galley(
+        Pos2::new(box_rect.right() + 10.0, rect.center().y - galley.size().y * 0.5),
+        galley,
         theme.text,
     );
     resp
@@ -5027,6 +5774,16 @@ fn paint_icon(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
                 Stroke::NONE,
             ));
         }
+        Icon::Prev => {
+            let s = Stroke::new(1.6, color);
+            p.line_segment([Pos2::new(c.x + 2.2, c.y - 4.6), Pos2::new(c.x - 2.4, c.y)], s);
+            p.line_segment([Pos2::new(c.x - 2.4, c.y), Pos2::new(c.x + 2.2, c.y + 4.6)], s);
+        }
+        Icon::Next => {
+            let s = Stroke::new(1.6, color);
+            p.line_segment([Pos2::new(c.x - 2.2, c.y - 4.6), Pos2::new(c.x + 2.4, c.y)], s);
+            p.line_segment([Pos2::new(c.x + 2.4, c.y), Pos2::new(c.x - 2.2, c.y + 4.6)], s);
+        }
         Icon::Gear => {
             p.circle_stroke(c, 4.2, s);
             p.circle_filled(c, 1.4, color);
@@ -5054,6 +5811,24 @@ fn make_icon_textures(ctx: &egui::Context) -> Vec<(u32, egui::TextureHandle)> {
 }
 
 /// 透明棋盘格：只在图像显示区域内铺，格子 16 物理像素、不随缩放变，格点锚在图像左上角。
+/// 缩放节流窗口（毫秒）：窗口尺寸停止变化这么久之后才补齐新瓦片。
+/// 默认 160；排查时可用 `PICVIEWER_RESIZE_DEBOUNCE_MS` 覆盖（0 = 关闭节流）。
+fn resize_debounce_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("PICVIEWER_RESIZE_DEBOUNCE_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(160)
+    })
+}
+
+/// 是否开启帧间隔日志（`PICVIEWER_FRAME_LOG=1`）。
+fn frame_log_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PICVIEWER_FRAME_LOG").map(|v| v == "1").unwrap_or(false))
+}
+
 fn paint_checker(
     painter: &egui::Painter,
     canvas: Rect,

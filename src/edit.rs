@@ -339,6 +339,15 @@ pub fn estimate_bytes(w: u32, h: u32, ext: &str, quality: u8) -> u64 {
         "tif" | "tiff" => (px * 3.0) as u64 + 1024,
         "gif" => (px * 0.45) as u64,
         "ico" => (px.min(256.0 * 256.0) * 4.0) as u64 + 64,
+        "webp" => {
+            // 有损（VP8）经验：q90 ≈ 0.18 B/px，q50 ≈ 0.06 B/px；q100 走无损（约 0.7 B/px）
+            let q = quality.min(99) as f64 / 100.0;
+            if quality >= 100 {
+                (px * 0.70) as u64 + 64
+            } else {
+                (px * (0.02 + 0.30 * q.powf(2.4))) as u64 + 64
+            }
+        }
         _ => (px * 3.0) as u64,
     }
 }
