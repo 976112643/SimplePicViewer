@@ -1636,6 +1636,7 @@ dependencies = [
  "image-webp",
  "libloading",
  "plugin_api",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "toml",

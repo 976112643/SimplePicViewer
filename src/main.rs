@@ -27,6 +27,7 @@ mod settings;
 mod system;
 mod theme;
 mod tiler;
+mod wndhook;
 
 use std::path::PathBuf;
 use std::sync::Mutex;

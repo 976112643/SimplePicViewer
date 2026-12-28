@@ -57,6 +57,17 @@ fn surface_shadow(theme: &Theme) -> egui::epaint::Shadow {
     }
 }
 
+/// 看图界面左右边缘的浮动切图按钮：直径 / 距窗口边缘 / 触发淡入的边缘热区宽度（逻辑像素）
+const NAV_BTN_D: f32 = 44.0;
+const NAV_BTN_MARGIN: f32 = 14.0;
+const NAV_ZONE_W: f32 = 84.0;
+
+/// 保持色相、只缩放 alpha（用于浮动按钮的淡入淡出）。
+fn with_alpha(c: Color32, a: f32) -> Color32 {
+    let a = a.clamp(0.0, 1.0);
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as f32) * a).round() as u8)
+}
+
 /// 统一「浮动表面」：bar 底 + 1px border + 圆角 + 阴影。菜单 / 弹窗 / 工具条 / 画廊都用它。
 fn surface_frame(theme: &Theme, radius: f32) -> egui::Frame {
     egui::Frame::none()
@@ -615,6 +626,8 @@ pub struct App {
     refit_for: Option<[f32; 2]>,
     /// 「跟随系统」时轮询 Windows 应用主题的计时
     theme_tick: Instant,
+    /// 标题栏可拖动区右边界（客户区 points，由 `title_bar()` 每帧按实际按钮布局上报给原生命中测试）
+    title_drag_right: f32,
     /// 应用图标贴图（按尺寸分档）
     icon_tex: Vec<(u32, egui::TextureHandle)>,
 
@@ -654,6 +667,15 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
         crate::memprobe::stage("App::new 入口（窗口/wgpu device 已创建）");
+        // 原生窗口拖动 / 边缘缩放：子类化主窗口 WndProc 处理 WM_NCHITTEST
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = cc.window_handle() {
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    crate::wndhook::install(w.hwnd.get() as isize);
+                }
+            }
+        }
         setup_fonts(&cc.egui_ctx);
         crate::memprobe::stage("setup_fonts 之后");
         let settings = Settings::load();
@@ -742,6 +764,7 @@ impl App {
             fullscreen: false,
             refit_for: None,
             theme_tick: Instant::now(),
+            title_drag_right: 0.0,
             icon_tex: make_icon_textures(&cc.egui_ctx),
             error: None,
             canvas: Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)),
@@ -1628,8 +1651,10 @@ impl App {
         let mut go_save = false;
         let screen = ctx.screen_rect();
 
+        // 遮罩放在 Order::Middle（低于弹窗的 Foreground）：egui 在遮罩被按下时会把它抬到同层最顶，
+        // 若与弹窗同为 Foreground，遮罩会被抬到弹窗之上，把弹窗压暗并拦截所有点击（灰态卡死）。
         egui::Area::new(egui::Id::new("resize_scrim"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let r = ui.allocate_response(screen.size(), Sense::click());
@@ -1757,7 +1782,25 @@ impl App {
     }
 
     // ---- 另存为 ----
+}
 
+/// 另存为默认输出格式：优先跟随原图格式，别名归一（jpeg/jfif→jpg、tiff→tif），
+/// 原格式不在可写格式内（HEIC/RAW/SVG 等）时回退 PNG。返回 `encode::WRITE_EXTS` 的下标。
+fn default_save_fmt(ext: &str) -> usize {
+    let lower = ext.to_ascii_lowercase();
+    let norm = match lower.as_str() {
+        "jpeg" | "jfif" | "jpe" => "jpg",
+        "tiff" => "tif",
+        other => other,
+    };
+    encode::WRITE_EXTS
+        .iter()
+        .position(|e| *e == norm)
+        .or_else(|| encode::WRITE_EXTS.iter().position(|e| *e == "png"))
+        .unwrap_or(0)
+}
+
+impl App {
     fn open_saveas(&mut self) {
         let Some(doc) = self.doc.clone() else { return };
         let dir = doc
@@ -1770,8 +1813,9 @@ impl App {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "image".into());
-        // 默认给 JPEG（体积小、兼容性最好），名字带 _copy 后缀，绝不与原名冲突
-        let fmt = 0usize;
+        // 输出格式默认跟随原图格式（PNG→PNG、JPG→JPG、WebP→WebP、BMP/TIF/GIF/ICO 同理）；
+        // 原格式不在可写格式内（HEIC/RAW/SVG 等）时回退到 PNG。下拉里仍可手动改。
+        let fmt = default_save_fmt(doc.path.extension().and_then(|e| e.to_str()).unwrap_or(""));
         let ext = encode::WRITE_EXTS[fmt];
         let mut n = 1;
         let mut name = format!("{stem}_copy.{ext}");
@@ -1796,8 +1840,9 @@ impl App {
         let mut do_save = false;
         let screen = ctx.screen_rect();
 
+        // 遮罩在 Middle 层，弹窗在 Foreground 层，点遮罩只会关闭弹窗而不会盖住弹窗
         egui::Area::new(egui::Id::new("save_scrim"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let r = ui.allocate_response(screen.size(), Sense::click());
@@ -2100,16 +2145,13 @@ impl App {
                         {
                             open_settings = true;
                         }
+                        // 标题栏拖动 / 双击最大化由系统原生处理（WM_NCHITTEST → HTCAPTION，见 wndhook.rs）。
+                        // 这里只需占住剩余空间并记录拖动区右边界（按钮组左缘），供原生命中测试排除按钮区域。
                         let drag = ui.allocate_response(
                             ui.available_size_before_wrap(),
-                            Sense::click_and_drag(),
+                            Sense::hover(),
                         );
-                        if drag.drag_started() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-                        if drag.double_clicked() {
-                            toggle_max = true;
-                        }
+                        self.title_drag_right = drag.rect.right();
                     });
                 });
                 let r = ui.min_rect();
@@ -2120,8 +2162,10 @@ impl App {
                 ui.painter().rect_filled(sep, Rounding::ZERO, theme.border);
             });
         if toggle_max {
-            self.maximized = !self.maximized;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(self.maximized));
+            // 以系统当前最大化状态为准（标题栏原生双击最大化/还原后本地 bool 不会同步）
+            let want = !crate::wndhook::is_zoomed();
+            self.maximized = want;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(want));
         }
         if toggle_fs {
             self.fullscreen = !self.fullscreen;
@@ -2181,7 +2225,25 @@ impl App {
                     _ => false,
                 };
 
-                if resp.hovered() && !over_mm {
+                // 左右浮动切图按钮盖在画布之上的小圆区域时，滚轮仍照常缩放图片
+                let over_nav = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .map(|p| {
+                        rect.contains(p)
+                            && matches!(
+                                ctx.layer_id_at(p),
+                                Some(l)
+                                    if l == egui::LayerId::new(
+                                        egui::Order::Middle,
+                                        egui::Id::new("edge_nav_left")
+                                    ) || l == egui::LayerId::new(
+                                        egui::Order::Middle,
+                                        egui::Id::new("edge_nav_right")
+                                    )
+                            )
+                    })
+                    .unwrap_or(false);
+                if (resp.hovered() || over_nav) && !over_mm {
                     let (scroll, pos) =
                         ui.input(|i| (i.smooth_scroll_delta.y, i.pointer.hover_pos()));
                     if scroll.abs() > 0.1 {
@@ -2726,6 +2788,124 @@ impl App {
         self.zoom_at(c, z / self.cam.zoom.max(1e-6));
     }
 
+    // ---------------- 左右边缘浮动切图按钮 ----------------
+    /// 看图界面左右两侧居中的「上一张 / 下一张」圆形浮动按钮：
+    /// - 默认隐藏，鼠标移到窗口左/右边缘区域时淡入，移出后淡出；
+    /// - 点击切换上一张 / 下一张（目录内循环）；
+    /// - 只有一张图、裁切模式、有弹窗 / 浮层 / 右键菜单 / 引导时都不显示；
+    /// - 只有圆形按钮范围内拦截点击，画布其它区域的点击 / 拖动 / 滚轮缩放不受影响。
+    fn edge_nav(&mut self, ctx: &egui::Context) {
+        let canvas = self.canvas;
+        let ok = self.arrow_nav_allowed()
+            && self.doc.is_some()
+            && self.files.len() > 1
+            && self.wizard.is_none();
+        let ptr = ctx.input(|i| i.pointer.hover_pos());
+        let in_band = |p: Pos2| {
+            p.x >= canvas.left()
+                && p.x <= canvas.right()
+                && p.y >= canvas.top()
+                && p.y <= canvas.bottom()
+        };
+        let near_l =
+            ok && ptr.map(|p| in_band(p) && p.x <= canvas.left() + NAV_ZONE_W).unwrap_or(false);
+        let near_r =
+            ok && ptr.map(|p| in_band(p) && p.x >= canvas.right() - NAV_ZONE_W).unwrap_or(false);
+        let a_l = ctx.animate_bool_with_time(egui::Id::new("edge_nav_l"), near_l, 0.14);
+        let a_r = ctx.animate_bool_with_time(egui::Id::new("edge_nav_r"), near_r, 0.14);
+        if !ok {
+            return;
+        }
+        let theme = self.theme;
+        let cy = canvas.center().y;
+        let lrect = Rect::from_center_size(
+            Pos2::new(canvas.left() + NAV_BTN_MARGIN + NAV_BTN_D * 0.5, cy),
+            Vec2::splat(NAV_BTN_D),
+        );
+        let rrect = Rect::from_center_size(
+            Pos2::new(canvas.right() - NAV_BTN_MARGIN - NAV_BTN_D * 0.5, cy),
+            Vec2::splat(NAV_BTN_D),
+        );
+        let mut go_prev = false;
+        let mut go_next = false;
+        for (is_next, area_id, rect, alpha) in [
+            (false, "edge_nav_left", lrect, a_l),
+            (true, "edge_nav_right", rrect, a_r),
+        ] {
+            if alpha <= 0.01 {
+                continue;
+            }
+            let theme = theme;
+            let resp = egui::Area::new(egui::Id::new(area_id))
+                .order(egui::Order::Middle)
+                .fixed_pos(rect.min)
+                .show(ctx, |ui| {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(NAV_BTN_D), Sense::click());
+                    let hovered = resp.hovered();
+                    if hovered {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let p = ui.painter().with_clip_rect(ctx.screen_rect());
+                    let round = Rounding::same(NAV_BTN_D * 0.5);
+                    let mut sh = surface_shadow(&theme);
+                    sh.offset = Vec2::new(0.0, 3.0);
+                    sh.blur = 14.0;
+                    sh.color = with_alpha(theme.shadow, alpha * 0.9);
+                    p.add(sh.as_shape(r, round));
+                    let fill = if hovered {
+                        mix_color(theme.bar, theme.text, 0.10)
+                    } else {
+                        theme.bar
+                    };
+                    p.rect_filled(r, round, with_alpha(fill, alpha));
+                    p.rect_stroke(
+                        r,
+                        round,
+                        Stroke::new(1.0, with_alpha(theme.border, alpha)),
+                    );
+                    let fg = with_alpha(theme.text, alpha);
+                    let s = Stroke::new(1.8, fg);
+                    let c = r.center();
+                    let hw = 5.8f32;
+                    let ah = 5.2f32;
+                    p.line_segment([Pos2::new(c.x - hw, c.y), Pos2::new(c.x + hw, c.y)], s);
+                    if is_next {
+                        p.line_segment(
+                            [Pos2::new(c.x + hw, c.y), Pos2::new(c.x + hw - ah, c.y - ah)],
+                            s,
+                        );
+                        p.line_segment(
+                            [Pos2::new(c.x + hw, c.y), Pos2::new(c.x + hw - ah, c.y + ah)],
+                            s,
+                        );
+                    } else {
+                        p.line_segment(
+                            [Pos2::new(c.x - hw, c.y), Pos2::new(c.x - hw + ah, c.y - ah)],
+                            s,
+                        );
+                        p.line_segment(
+                            [Pos2::new(c.x - hw, c.y), Pos2::new(c.x - hw + ah, c.y + ah)],
+                            s,
+                        );
+                    }
+                    resp
+                });
+            if resp.inner.clicked() {
+                if is_next {
+                    go_next = true;
+                } else {
+                    go_prev = true;
+                }
+            }
+        }
+        if go_prev {
+            self.next(-1);
+        }
+        if go_next {
+            self.next(1);
+        }
+    }
+
     // ---------------- 浮动工具条 + 状态行 ----------------
     fn toolbar(&mut self, ctx: &egui::Context) {
         // 设置弹窗 / 缩略图画廊 / 各类对话框出现时，浮动工具条与状态行让位
@@ -2814,22 +2994,26 @@ impl App {
                     });
             });
 
-        // 状态行固定在工具条正上方一行，同样只跟窗口走
-        let bar_rect = bar_resp.response.rect;
-        let status_dy = bar_rect.top() - 4.0 - screen.bottom();
-        egui::Area::new(egui::Id::new("status_line"))
-            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, status_dy))
-            .order(egui::Order::Middle)
-            .interactable(false)
-            .show(ctx, |ui| {
-                // 只读状态文字必须单行，窗口再窄也不许换行
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(self.status_text()).size(11.0).color(theme.text_dim),
-                    )
-                    .extend(),
-                );
-            });
+        // 状态行固定在工具条正上方一行，同样只跟窗口走；空态不显示状态行
+        if has_doc {
+            let bar_rect = bar_resp.response.rect;
+            let status_dy = bar_rect.top() - 4.0 - screen.bottom();
+            egui::Area::new(egui::Id::new("status_line"))
+                .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, status_dy))
+                .order(egui::Order::Middle)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    // 只读状态文字必须单行，窗口再窄也不许换行
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(self.status_text())
+                                .size(11.0)
+                                .color(theme.text_dim),
+                        )
+                        .extend(),
+                    );
+                });
+        }
 
         if let Some(a) = pending {
             match a {
@@ -2877,9 +3061,9 @@ impl App {
         let mut close = false;
         let mut reset = false;
 
-        // 遮罩：点击弹窗外部关闭
+        // 遮罩：点击弹窗外部关闭；遮罩层低于弹窗层（Foreground），避免被 egui 抬升后盖住弹窗
         egui::Area::new(egui::Id::new("settings_scrim"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let r = ui.allocate_response(screen.size(), Sense::click());
@@ -3432,7 +3616,7 @@ impl App {
         let mut back = false;
         let mut finish = false;
         egui::Area::new(egui::Id::new("wizard_scrim"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(Pos2::ZERO)
             .show(ctx, |ui| {
                 ui.allocate_response(ctx.screen_rect().size(), Sense::click_and_drag());
@@ -3999,7 +4183,7 @@ impl App {
         let mut close = false;
         let mut go = false;
         egui::Area::new(egui::Id::new("del_scrim"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let r = ui.allocate_response(screen.size(), Sense::click());
@@ -4754,7 +4938,15 @@ impl eframe::App for App {
         }
         self.poll_system_theme(ctx);
         self.title_bar(ctx);
+        // 上报原生命中参数：标题栏高度、可拖动区右边界（排除按钮组）、全屏时禁用
+        crate::wndhook::set_layout(
+            ctx.pixels_per_point(),
+            self.title_drag_right,
+            TITLE_H,
+            !self.fullscreen,
+        );
         self.canvas_ui(ctx);
+        self.edge_nav(ctx);
         self.toolbar(ctx);
         self.ctx_menu_ui(ctx);
         self.thumbs_overlay(ctx);
@@ -5978,3 +6170,30 @@ fn ctx_sep(ui: &mut egui::Ui, theme: &Theme) {
 
 
 
+
+#[cfg(test)]
+mod phase6_tests {
+    use super::default_save_fmt;
+    use crate::encode::WRITE_EXTS;
+
+    #[test]
+    fn saveas_default_format_follows_original() {
+        let ext_of = |ext: &str| WRITE_EXTS[default_save_fmt(ext)];
+        assert_eq!(ext_of("png"), "png");
+        assert_eq!(ext_of("jpg"), "jpg");
+        assert_eq!(ext_of("jpeg"), "jpg");
+        assert_eq!(ext_of("JPEG"), "jpg");
+        assert_eq!(ext_of("jfif"), "jpg");
+        assert_eq!(ext_of("webp"), "webp");
+        assert_eq!(ext_of("bmp"), "bmp");
+        assert_eq!(ext_of("tif"), "tif");
+        assert_eq!(ext_of("tiff"), "tif");
+        assert_eq!(ext_of("gif"), "gif");
+        assert_eq!(ext_of("ico"), "ico");
+        // 原格式不支持保存（HEIC / RAW / SVG 等）时回退 PNG
+        assert_eq!(ext_of("svg"), "png");
+        assert_eq!(ext_of("heic"), "png");
+        assert_eq!(ext_of("cr2"), "png");
+        assert_eq!(ext_of(""), "png");
+    }
+}

@@ -1,0 +1,29 @@
+﻿
+START rect=(20,130)-(1420,1030) 1400x900 pid=8564
+  TRACE k=1/16 cursor=(445,149) win=(25,133) delta=(420,16)
+  TRACE k=3/16 cursor=(458,155) win=(38,139) delta=(420,16)
+  TRACE k=6/16 cursor=(477,165) win=(57,149) delta=(420,16)
+  TRACE k=9/16 cursor=(495,174) win=(75,158) delta=(420,16)
+  TRACE k=12/16 cursor=(514,184) win=(94,168) delta=(420,16)
+  TRACE k=15/16 cursor=(533,193) win=(113,177) delta=(420,16)
+  TRACE k=16/16 cursor=(539,196) win=(119,180) delta=(420,16)
+STEP 1 [d:420:16:520:66:16:16] rect=(119,180)-(1519,1080) 1400x900 zoom=False
+STEP 2 [l:1176:16] rect=(119,180)-(1519,1080) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第六阶段\p6_native_settings.png
+STEP 3 [shot:p6_native_settings] rect=(119,180)-(1519,1080) 1400x900 zoom=False
+STEP 4 [l:80:760] rect=(119,180)-(1519,1080) 1400x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第六阶段\p6_native_settings_closed.png
+STEP 5 [shot:p6_native_settings_closed] rect=(119,180)-(1519,1080) 1400x900 zoom=False
+STEP 6 [dbl:500:16] rect=(-8,-8)-(1928,1048) 1936x1056 zoom=True
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第六阶段\p6_native_max.png
+STEP 7 [shot:p6_native_max] rect=(-8,-8)-(1928,1048) 1936x1056 zoom=True
+STEP 8 [dbl:500:16] rect=(119,180)-(1519,1080) 1400x900 zoom=False
+  TRACE k=1/12 cursor=(1513,630) win=(119,180) delta=(1394,450)
+  TRACE k=2/12 cursor=(1508,630) win=(119,180) delta=(1389,450)
+  TRACE k=4/12 cursor=(1500,630) win=(119,180) delta=(1381,450)
+  TRACE k=6/12 cursor=(1492,630) win=(119,180) delta=(1373,450)
+  TRACE k=8/12 cursor=(1484,630) win=(119,180) delta=(1365,450)
+  TRACE k=10/12 cursor=(1475,630) win=(119,180) delta=(1356,450)
+  TRACE k=12/12 cursor=(1467,630) win=(119,180) delta=(1348,450)
+STEP 9 [d:1397:450:1337:450:12:16] rect=(119,180)-(1470,1080) 1351x900 zoom=False
+SHOT E:\0Projects\rust_projects\picviewer\docs\shots\第六阶段\p6_native_after.png window=1351x900 at (119,180)
