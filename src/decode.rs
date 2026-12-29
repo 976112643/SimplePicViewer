@@ -92,6 +92,44 @@ pub fn decode_wic(path: &Path) -> Result<Decoded, String> {
     Ok(Decoded { src_w: w, src_h: h, orientation, pixels: buf, decode_ms: t0.elapsed().as_secs_f64() * 1000.0 })
 }
 
+/// 统一解码入口（含插件分发）：有启用的解码插件时优先走插件，插件关闭/缺失给明确提示，
+/// 其余走内建 HEIC/RAW 与 WIC。
+pub fn decode_file_with_host(
+    host: &crate::plugins::PluginHost,
+    path: &Path,
+) -> Result<Decoded, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if let Some(p) = host.decoder_for_ext(&ext) {
+        let t0 = Instant::now();
+        let (w, h, pixels) = p.decode(path)?;
+        return Ok(Decoded {
+            src_w: w,
+            src_h: h,
+            orientation: 1,
+            pixels,
+            decode_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        });
+    }
+    if host.has_decoder_for_ext(&ext) {
+        return Err(format!(
+            "处理 .{ext} 的解码插件已被关闭，请在 设置 → 插件 中开启后重试"
+        ));
+    }
+    if is_plugin_only_ext(&ext) {
+        return Err("未找到 PSD/PSB 解码插件（plugins\\psd_decoder），请重新安装或检查插件目录".into());
+    }
+    decode_file(path)
+}
+
+/// 只由插件提供解码能力的扩展名（内建 WIC / HEIC / RAW 均不能读）。
+pub fn is_plugin_only_ext(ext: &str) -> bool {
+    matches!(ext, "psd" | "psb")
+}
+
 /// 统一解码入口：HEIC / RAW 先走自带的静态库，其余（含回退）走 WIC。
 pub fn decode_file(path: &Path) -> Result<Decoded, String> {
     let ext = path
@@ -124,6 +162,29 @@ pub fn decode_file(path: &Path) -> Result<Decoded, String> {
         }
     }
     decode_wic(path)
+}
+
+/// 缩略图解码（含插件分发）：插件扩展名优先走解码插件，关闭或缺失时不回退 WIC。
+pub fn decode_thumb_with_host(
+    host: &crate::plugins::PluginHost,
+    path: &Path,
+    max_side: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host.has_decoder_for_ext(&ext) {
+        let p = host.decoder_for_ext(&ext)?;
+        let (w, h, bgra) = p.decode(path).ok()?;
+        let (tw, th, small) = scale_box(w, h, &bgra, max_side);
+        return Some((tw, th, small));
+    }
+    if is_plugin_only_ext(&ext) {
+        return None;
+    }
+    decode_thumb(path, max_side)
 }
 
 /// 缩略图解码：走 WIC 的 BitmapScaler，只解码到 max_side 边长以内。
@@ -339,6 +400,8 @@ pub const FORMATS: &[FormatCap] = &[
     FormatCap { ext: "pef", name: "Pentax RAW", read: true, write: false, note: "自带 LibRaw" },
     FormatCap { ext: "srw", name: "Samsung RAW", read: true, write: false, note: "自带 LibRaw" },
     FormatCap { ext: "svg", name: "SVG", read: true, write: false, note: "由自带 svg 解码插件提供" },
+    FormatCap { ext: "psd", name: "Photoshop PSD", read: true, write: false, note: "由自带 psd 解码插件提供（RGB/RGBA、16 位、灰度、CMYK）" },
+    FormatCap { ext: "psb", name: "Photoshop PSB", read: true, write: false, note: "由自带 psd 解码插件提供（大文档，取合成图）" },
 ];
 
 pub fn caps_for(ext: &str) -> Option<&'static FormatCap> {
@@ -348,5 +411,5 @@ pub fn caps_for(ext: &str) -> Option<&'static FormatCap> {
 /// 挂到「打开方式 / 默认应用」里的图片扩展名列表。
 pub const ASSOC_EXTS: &[&str] = &[
     "jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "webp", "ico", "heic", "heif", "avif", "dds",
-    "cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2",
+    "cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2", "psd", "psb",
 ];

@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Windows 桌面图片查看器</b><br/>
-  纯 Rust 原生实现 · 自带 HEIC / RAW 解码 · 瓦片化渲染大图 · 支持常用编辑与格式转换
+  纯 Rust 原生实现 · 自带 HEIC / RAW 解码 · 随包 SVG / PSD 插件 · 瓦片化渲染大图 · 支持常用编辑与格式转换
 </p>
 
 <p align="center">
@@ -53,7 +53,10 @@
 | 手机照片 | HEIC、HEIF（自带 libheif / libde265 解码，不依赖系统扩展） |
 | 相机 RAW | CR2、CR3、CRW、NEF、NRW、ARW、SRF、SR2、DNG、RAF、ORF、RW2、PEF、SRW（自带 LibRaw 解码） |
 | 矢量图 | SVG（随包插件，按原始尺寸渲染） |
+| Photoshop | PSD、PSB（随包 psd 解码插件，读取合成图：RGB / RGBA、16 位、灰度、CMYK，支持原始 / RLE / ZIP 压缩） |
 | 写出 | JPG、PNG、BMP、TIF、GIF、ICO、WEBP |
+
+> 随包插件可在「设置 → 插件」中单独开关，切换后立即生效，无需重启；关闭后打开对应格式会提示开启。
 
 ### 界面与系统集成
 - 自绘标题栏与底部浮动工具条，所有弹窗只能由自身按钮关闭，避免误点关闭
@@ -95,9 +98,9 @@ Windows 10 / 11 的默认程序受系统保护，安装器和程序不会静默�
 - **Windows 10**：设置 → 应用 → 默认应用 → 按应用设置默认值 → 简单图片查看器 → 管理，把各图片格式设为简单图片查看器
 - **Windows 11**：会直接打开「简单图片查看器」的默认应用设置页，逐项设为默认即可
 
-确认后，双击 `.jpg` / `.png` / `.heic` / `.cr2` 等格式的图片即由简单图片查看器打开；未确认前仍由原默认程序打开。之后也可以在程序设置弹窗的「文件关联」页重新打开系统设置。
+确认后，双击 `.jpg` / `.png` / `.heic` / `.cr2` / `.psd` 等格式的图片即由简单图片查看器打开；未确认前仍由原默认程序打开。之后也可以在程序设置弹窗的「文件关联」页重新打开系统设置。
 
-安装器已登记以下格式：`.jpg` `.jpeg` `.png` `.gif` `.webp` `.bmp` `.tif` `.tiff` `.heic` `.heif` `.cr2` `.nef` `.arw`，并注册右键菜单「用简单图片查看器打开」。
+安装器已登记以下格式：`.jpg` `.jpeg` `.png` `.gif` `.webp` `.bmp` `.tif` `.tiff` `.heic` `.heif` `.cr2` `.nef` `.arw` `.psd` `.psb`，并注册右键菜单「用简单图片查看器打开」。
 
 更完整的操作说明见 [dist/使用说明.txt](dist/使用说明.txt)。
 
@@ -117,7 +120,17 @@ cargo build --release
 # 产物：target\release\SimplePicViewer.exe
 ```
 
-`SimplePicViewer.exe` 为单文件程序，不依赖额外 DLL 或 VC 运行库。
+`SimplePicViewer.exe` 为单文件程序，不依赖额外 DLL 或 VC 运行库。SVG / PSD 解码由随包插件提供（`dist\plugins\`）。
+
+### 随包插件（SVG / PSD）
+
+```powershell
+cd crates\psd_decoder
+cargo build --release
+# 将 target\release\psd_decoder.dll 与 plugin.toml 放到 dist\plugins\psd_decoder\（以及 _target\release\plugins\psd_decoder\）
+cd ..\..
+python scripts\verify_psd.py          # PSD/PSB 插件与样本自检（无界面）
+```
 
 ### HEIC / RAW 解码库（可选）
 
@@ -143,7 +156,8 @@ picviewer/
 ├── src/                  # 主程序源码（app、decode、encode、render、edit、assoc、settings 等）
 ├── crates/
 │   ├── plugin_api/       # 解码插件接口定义
-│   └── svg_decoder/      # SVG 解码插件（基于 resvg）
+│   ├── svg_decoder/      # SVG 解码插件（基于 resvg）
+│   └── psd_decoder/      # PSD / PSB 解码插件（合成图，flate2）
 ├── assets/               # 应用图标与预览图
 ├── docs/                 # 使用说明、UI 布局、测试截图
 ├── scripts/              # 安装包脚本（Inno Setup）与构建 / 打包 / 自检脚本
@@ -159,10 +173,10 @@ picviewer/
 
 - **语言**：Rust 2024
 - **界面与渲染**：eframe / egui 0.29 + wgpu 22（DX12）
-- **图像解码**：Windows WIC（常见位图）+ libheif / libde265（HEIC）+ LibRaw（RAW）+ SVG 插件
+- **图像解码**：Windows WIC（常见位图）+ libheif / libde265（HEIC）+ LibRaw（RAW）+ SVG / PSD 插件（PSD / PSB 随包解码）
 - **图像编码**：WIC、image-webp，自实现 GIF 索引色与 ICO 封装
 - **窗口与系统集成**：Win32 原生窗口拖动 / 缩放（`wndhook.rs`）、注册表文件关联（`assoc.rs`）、回收站删除
-- **插件机制**：`plugins\<名字>\plugin.toml` + 动态库，启动时加载；插件接口位于 `crates/plugin_api`
+- **插件机制**：`plugins\<名字>\plugin.toml` + 动态库，启动时加载、可按插件单独开关并即时生效；插件接口位于 `crates/plugin_api`
 
 详细设计与实测记录见 `docs/` 目录。
 
@@ -177,4 +191,5 @@ picviewer/
 - [libheif](https://github.com/strukturag/libheif) / [libde265](https://github.com/strukturag/libde265) — HEIC 解码
 - [LibRaw](https://github.com/LibRaw/LibRaw) — 相机 RAW 解码
 - [resvg](https://github.com/linebender/resvg) — SVG 渲染（随包插件）
+- [flate2](https://github.com/rust-lang/flate2-rs) — ZIP 压缩解码（PSD 插件）
 - [Inno Setup](https://jrsoftware.org/isinfo.php) — Windows 安装包制作

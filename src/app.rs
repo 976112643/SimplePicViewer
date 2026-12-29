@@ -340,6 +340,8 @@ pub struct Args {
     pub bench2_out: Option<PathBuf>,
     pub bench2_files: Vec<PathBuf>,
     pub shot_dir: Option<PathBuf>,
+    /// `--shot-cat <n>`：最后一张设置页截图打开的分类（默认 1 = 文件关联）
+    pub shot_cat: Option<usize>,
     /// `--mem <out.json> <图片...>`：内存自检（见 memprobe.rs）
     pub mem_out: Option<PathBuf>,
     pub mem_files: Vec<PathBuf>,
@@ -449,7 +451,12 @@ struct Thumbs {
 }
 
 impl Thumbs {
-    fn reset(&mut self, files: &[PathBuf], ctx: Option<egui::Context>) {
+    fn reset(
+        &mut self,
+        files: &[PathBuf],
+        ctx: Option<egui::Context>,
+        plugin_enabled: HashMap<String, bool>,
+    ) {
         // 不直接 clear：把旧贴图移进 retired，下一帧 pump() 开头再释放
         self.retired.extend(self.cache.drain().map(|(_, t)| t));
         self.pending.clear();
@@ -467,9 +474,11 @@ impl Thumbs {
         std::thread::Builder::new()
             .name("thumbs-on-demand".into())
             .spawn(move || {
+                // 缩略图线程独立加载插件宿主，按当前设置应用插件开关（PSD/PSB 等走插件解码）。
+                let host = PluginHost::load_all(|id, d| *plugin_enabled.get(id).unwrap_or(&d));
                 while let Ok(i) = req_rx.recv() {
                     let Some(p) = list.get(i) else { continue };
-                    if let Some((w, h, bgra)) = decode::decode_thumb(p, 160) {
+                    if let Some((w, h, bgra)) = decode::decode_thumb_with_host(&host, p, 160) {
                         if img_tx.send((i, w, h, bgra)).is_err() {
                             return;
                         }
@@ -523,7 +532,7 @@ impl Thumbs {
 }
 
 enum LoadMsg {
-    Ok(Box<(PathBuf, Decoded)>),
+    Ok(Box<(PathBuf, Decoded, Option<String>)>),
     Err(String),
 }
 
@@ -653,6 +662,7 @@ pub struct App {
     switch_t0: Option<Instant>,
 
     shot_dir: Option<PathBuf>,
+    shot_cat: Option<usize>,
     shot_step: u8,
     shot_at: Option<Instant>,
     dbg_key: u32,
@@ -807,6 +817,7 @@ impl App {
             pan_last: Instant::now(),
             switch_t0: None,
             shot_dir: args.shot_dir,
+            shot_cat: args.shot_cat,
             shot_step: 0,
             shot_at: None,
             dbg_key: 0,
@@ -963,33 +974,57 @@ impl App {
 
     fn open_path(&mut self, path: PathBuf) {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        if let Some(p) = self.plugins.decoder_for_ext(&ext) {
-            let t0 = Instant::now();
-            if let Ok((w, h, bgra)) = p.decode(&path) {
-                let dec = Decoded {
-                    src_w: w,
-                    src_h: h,
-                    orientation: 1,
-                    pixels: bgra,
-                    decode_ms: t0.elapsed().as_secs_f64() * 1000.0,
-                };
-                let id = p.manifest.id.clone();
-                self.install_doc(path, dec, Some(id));
-                return;
-            }
+        let handled_by_plugin = self.plugins.has_decoder_for_ext(&ext);
+        if handled_by_plugin && self.plugins.decoder_for_ext(&ext).is_none() {
+            self.error = Some((
+                format!(
+                    "处理 .{ext} 的解码插件已被关闭，请在 设置 → 插件 中开启后重试"
+                ),
+                Instant::now(),
+            ));
+            self.load_rx = None;
+            return;
+        }
+        if !handled_by_plugin && decode::is_plugin_only_ext(&ext) {
+            self.error = Some((
+                "未找到 PSD/PSB 解码插件（plugins\\psd_decoder），请重新安装或检查插件目录"
+                    .to_string(),
+                Instant::now(),
+            ));
+            self.load_rx = None;
+            return;
         }
         let (tx, rx) = channel::<LoadMsg>();
-        let p = path.clone();
-        std::thread::Builder::new()
-            .name("wic-decode".into())
-            .spawn(move || {
-                let msg = match decode::decode_file(&p) {
-                    Ok(d) => LoadMsg::Ok(Box::new((p, d))),
-                    Err(e) => LoadMsg::Err(e),
-                };
-                let _ = tx.send(msg);
-            })
-            .ok();
+        if handled_by_plugin {
+            let p = path.clone();
+            let enabled = self.settings.plugin_enabled.clone();
+            let ext_for_thread = ext.clone();
+            std::thread::Builder::new()
+                .name("plugin-decode".into())
+                .spawn(move || {
+                    let host = PluginHost::load_all(|id, d| *enabled.get(id).unwrap_or(&d));
+                    let plugin_id =
+                        host.decoder_for_ext(&ext_for_thread).map(|pl| pl.manifest.id.clone());
+                    let msg = match decode::decode_file_with_host(&host, &p) {
+                        Ok(d) => LoadMsg::Ok(Box::new((p, d, plugin_id))),
+                        Err(e) => LoadMsg::Err(e),
+                    };
+                    let _ = tx.send(msg);
+                })
+                .ok();
+        } else {
+            let p = path.clone();
+            std::thread::Builder::new()
+                .name("wic-decode".into())
+                .spawn(move || {
+                    let msg = match decode::decode_file(&p) {
+                        Ok(d) => LoadMsg::Ok(Box::new((p, d, None))),
+                        Err(e) => LoadMsg::Err(e),
+                    };
+                    let _ = tx.send(msg);
+                })
+                .ok();
+        }
         self.load_rx = Some(rx);
         self.load_t0 = Some(Instant::now());
         self.files = scan_dir(&path);
@@ -998,7 +1033,7 @@ impl App {
         self.reset_edit();
         let files = self.files.clone();
         let ctx = self.ui_ctx.clone();
-        self.thumbs.reset(&files, ctx);
+        self.thumbs.reset(&files, ctx, self.settings.plugin_enabled.clone());
     }
 
     /// 切图/重开时清空编辑状态（不保存任何中间结果，符合「永不覆盖原图」）。
@@ -2695,6 +2730,13 @@ impl App {
                         FontId::proportional(12.0),
                         theme.text_dim,
                     );
+                    ui.painter().text(
+                        Pos2::new(btn_rect.center().x, btn_rect.bottom() + 42.0),
+                        Align2::CENTER_CENTER,
+                        "JPG · PNG · GIF · WebP · BMP · TIFF · HEIC · RAW · SVG · PSD / PSB",
+                        FontId::proportional(11.0),
+                        theme.text_dim,
+                    );
                     if br.clicked() {
                         if let Some(p) = crate::system::pick_image_file(ctx) {
                             self.open_path(p);
@@ -2906,7 +2948,7 @@ impl App {
         }
         if self.thumbs.files_len != self.files.len() || self.thumbs.tx.is_none() {
             let files = self.files.clone();
-            self.thumbs.reset(&files, Some(ctx.clone()));
+            self.thumbs.reset(&files, Some(ctx.clone()), self.settings.plugin_enabled.clone());
         }
     }
 
@@ -2914,8 +2956,8 @@ impl App {
         if let Some(rx) = &self.load_rx {
             match rx.try_recv() {
                 Ok(LoadMsg::Ok(b)) => {
-                    let (p, d) = *b;
-                    self.install_doc(p, d, None);
+                    let (p, d, plugin) = *b;
+                    self.install_doc(p, d, plugin);
                 }
                 Ok(LoadMsg::Err(e)) => {
                     self.error = Some((e, Instant::now()));
@@ -3611,7 +3653,13 @@ impl App {
             });
         }
         for (id, on) in changes {
-            self.settings.plugin_enabled.insert(id, on);
+            self.settings.plugin_enabled.insert(id.clone(), on);
+            // 立即生效，无需重启：插件宿主里的启用状态同步更新。
+            for p in &mut self.plugins.plugins {
+                if p.manifest.id == id {
+                    p.enabled = on;
+                }
+            }
             let _ = self.settings.save();
         }
         if !self.plugins.skipped.is_empty() {
@@ -3867,7 +3915,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(
-                                "安装包已登记 .jpg / .jpeg / .png / .gif / .webp / .bmp / .tif / .tiff / .heic / .heif 及 RAW 格式；系统要求由你亲自确认，程序不能替你修改默认。",
+                                "安装包已登记 .jpg / .jpeg / .png / .gif / .webp / .bmp / .tif / .tiff / .heic / .heif / .psd / .psb 及 RAW 格式；系统要求由你亲自确认，程序不能替你修改默认。",
                             )
                             .size(11.0)
                             .color(theme.text_dim),
@@ -4344,7 +4392,7 @@ impl App {
                 if self.files.is_empty() {
                     self.index = 0;
                     self.thumb_sel = 0;
-                    self.thumbs.reset(&[], self.ui_ctx.clone());
+                    self.thumbs.reset(&[], self.ui_ctx.clone(), self.settings.plugin_enabled.clone());
                 } else {
                     let ni = self.index.min(self.files.len() - 1);
                     self.index = ni;
@@ -4925,7 +4973,7 @@ impl App {
                         _ => {
                             self.show_thumbs = false;
                             self.show_settings = true;
-                            self.settings_cat = 1;
+                            self.settings_cat = self.shot_cat.unwrap_or(1).min(4);
                         }
                     }
                     self.shot_armed = true;

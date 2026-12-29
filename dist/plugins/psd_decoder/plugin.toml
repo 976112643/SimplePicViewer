@@ -1,0 +1,9 @@
+id = "psd_decoder"
+name = "PSD Decoder"
+version = "0.1.0"
+kind = "decoder"
+api_version = 1
+entry = "psd_decoder.dll"
+extensions = ["psd", "psb"]
+enabled_by_default = true
+description = "PSD / PSB 解码插件：读取合成图（RGB/RGBA、16 位、灰度、CMYK），输出 BGRA8"

@@ -227,7 +227,7 @@ unsafe extern "system" {
 
 pub fn pick_image_file(ctx: &eframe::egui::Context) -> Option<std::path::PathBuf> {
     // 过滤串：成对「说明\0模式\0」+ 末尾双 0
-    let filter: Vec<u16> = "图片文件\0*.png;*.jpg;*.jpeg;*.jfif;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.ico;*.tga;*.svg;*.heic;*.heif;*.avif;*.psd;*.hdr;*.exr;*.dds;*.pbm;*.pgm;*.ppm;*.pnm;*.qoi;*.jxl;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.raf;*.pef;*.srw;*.sr2;*.rwl;*.x3f;*.3fr;*.erf;*.kdc;*.mrw;*.nrw\0所有文件 (*.*)\0*.*\0\0"
+    let filter: Vec<u16> = "图片文件\0*.png;*.jpg;*.jpeg;*.jfif;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.ico;*.tga;*.svg;*.heic;*.heif;*.avif;*.psd;*.psb;*.hdr;*.exr;*.dds;*.pbm;*.pgm;*.ppm;*.pnm;*.qoi;*.jxl;*.cr2;*.cr3;*.nef;*.arw;*.dng;*.orf;*.rw2;*.raf;*.pef;*.srw;*.sr2;*.rwl;*.x3f;*.3fr;*.erf;*.kdc;*.mrw;*.nrw\0所有文件 (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
     let title: Vec<u16> = "打开图片".encode_utf16().chain(std::iter::once(0)).collect();

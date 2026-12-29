@@ -9,7 +9,10 @@ E:\0Projects\rust_projects\picviewer\
 ├── dist\
 │   ├── SimplePicViewer.exe
 │   ├── 使用说明.txt
-│   └── plugins\svg_decoder\         # 随包插件
+│   ├── SimplePicViewer-Setup-0.1.0.exe  # 打包后拷入的安装包
+│   └── plugins\                     # 随包插件（安装清单按文件显式列出）
+│       ├── svg_decoder\             # SVG 解码
+│       └── psd_decoder\             # PSD / PSB 解码
 ├── assets\
 │   └── icon.ico                     # 安装程序 / 快捷方式 / 卸载项图标
 ├── src\
@@ -44,14 +47,15 @@ E:\0Projects\rust_projects\picviewer\
 
 ## 3. 一条命令出包
 
-先确认主程序已构建出 `_target\release\SimplePicViewer.exe`，然后在项目根目录 `E:\0Projects\rust_projects\picviewer` 下：
+先确认主程序已构建出 `_target\release\SimplePicViewer.exe`、随包插件已就位于 `dist\plugins\svg_decoder\` 与 `dist\plugins\psd_decoder\`，然后在项目根目录 `E:\0Projects\rust_projects\picviewer` 下：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
+Copy-Item scripts\out\SimplePicViewer-Setup-0.1.0.exe dist\ -Force
 ```
 
 - 脚本先在 `PATH` 上找 `iscc.exe`，找不到再查下面的常见安装目录；
-- 找到后直接编译 `scripts\SimplePicViewer.iss`，产物落到 `scripts\out\`；
+- 找到后直接编译 `scripts\SimplePicViewer.iss`，产物落到 `scripts\out\`，再拷一份到 `dist\` 作为发布产物；
 - 找不到 Inno Setup 时：打印「未安装 Inno Setup，需用户安装后重试」并以**退出码 2** 退出，**不会**自动下载或安装 Inno Setup。
 
 ## 4. iscc 常见安装路径
@@ -71,10 +75,11 @@ Inno Setup 6 官网：https://jrsoftware.org/isdl.php （需本机已安装；�
 
 ## 5. 产物在哪
 
-编译成功后，安装包位于：
+编译成功后，安装包位于（并同步一份到 `dist\`）：
 
 ```
 E:\0Projects\rust_projects\picviewer\scripts\out\SimplePicViewer-Setup-0.1.0.exe
+E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-0.1.0.exe
 ```
 
 安装形态：**per-user**，免管理员；注册表全部写 `HKCU`，不写 `HKLM`。
@@ -104,7 +109,7 @@ Windows 10 / 11 的默认应用由 `UserChoice` 哈希保护，安装器不能�
 需要用户在系统界面里亲自确认：
 
 1. **Windows 10**：设置 → 应用 → 默认应用 → 按应用设置默认值 → 简单图片查看器 → 管理，
-   把 `.jpg` / `.jpeg` / `.png` / `.gif` / `.webp` / `.bmp` / `.tif` / `.tiff` / `.heic` / `.heif` 等设为简单图片查看器。
+   把 `.jpg` / `.jpeg` / `.png` / `.gif` / `.webp` / `.bmp` / `.tif` / `.tiff` / `.heic` / `.heif` / `.psd` / `.psb` 等设为简单图片查看器。
 2. **Windows 11**：`ms-settings:defaultapps?registeredAppUser=SimplePicViewer` 会直接打开本应用的默认应用设置页，
    逐项设为默认即可。
 3. 确认后双击这些格式的图片即由 `SimplePicViewer.exe` 打开；未确认前仍由原来的默认程序（如 2345 看图王）打开。
@@ -133,12 +138,12 @@ Windows 10 / 11 的默认应用由 `UserChoice` 哈希保护，安装器不能�
 | `Software\SimplePicViewer\Capabilities` | `ApplicationName` | `简单图片查看器` | 应用能力声明（系统「默认应用」列表显示名） |
 | `Software\SimplePicViewer\Capabilities` | `ApplicationDescription` | `轻量图片查看器，支持大图流畅缩放与常用编辑` | 能力描述 |
 | `Software\SimplePicViewer\Capabilities` | `ApplicationIcon` | `"<exe>",0` | 能力图标 |
-| `Software\SimplePicViewer\Capabilities\FileAssociations` | `.jpg` / `.jpeg` / `.png` / `.gif` / `.webp` / `.bmp` / `.tif` / `.tiff` / `.heic` / `.heif` / `.cr2` / `.nef` / `.arw` | `SimplePicViewer.Image` | 扩展名关联（13 个） |
+| `Software\SimplePicViewer\Capabilities\FileAssociations` | `.jpg` / `.jpeg` / `.png` / `.gif` / `.webp` / `.bmp` / `.tif` / `.tiff` / `.heic` / `.heif` / `.cr2` / `.nef` / `.arw` / `.psd` / `.psb` | `SimplePicViewer.Image` | 扩展名关联（15 个） |
 | `Software\RegisteredApplications` | `SimplePicViewer` | `Software\SimplePicViewer\Capabilities` | 注册到「默认应用」 |
 | `Software\Classes\SystemFileAssociations\image\shell\SimplePicViewer` | `(默认)` | `用简单图片查看器打开` | 右键菜单项 |
 | `Software\Classes\SystemFileAssociations\image\shell\SimplePicViewer` | `Icon` | `"<exe>",0` | 右键项图标 |
 | `Software\Classes\SystemFileAssociations\image\shell\SimplePicViewer\command` | `(默认)` | `"<exe>" "%1"` | 右键项命令 |
-| `Software\Classes\.<扩展名>\OpenWithProgids`（上述 13 个扩展名各一条） | `SimplePicViewer.Image` | 空串 | 进入「打开方式」列表 |
+| `Software\Classes\.<扩展名>\OpenWithProgids`（上述 15 个扩展名各一条） | `SimplePicViewer.Image` | 空串 | 进入「打开方式」列表 |
 
 ### 7.2 卸载时清理
 
@@ -160,4 +165,16 @@ Windows 10 / 11 的默认应用由 `UserChoice` 哈希保护，安装器不能�
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check_installer.ps1
 ```
 
-该脚本静态比对 `SimplePicViewer.iss` 与 `src\assoc.rs`（ProgID / APP_KEY / 右键路径 / 动词 / 扩展名列表），检查注册表是否只写 HKCU、卸载标志是否齐全、是否夹带 `UserChoice` 写入。主程序尚未构建完成时，`[Files]` 源文件存在性一项标 `SKIP（构建中）`，不算 FAIL。全部通过时退出码 0，任一失败退出码 1。
+该脚本静态比对 `SimplePicViewer.iss` 与 `src\assoc.rs`（ProgID / APP_KEY / 右键路径 / 动词 / 扩展名列表），检查注册表是否只写 HKCU、卸载标志是否齐全、是否夹带 `UserChoice` 写入；并检查随包插件（`svg_decoder`、`psd_decoder`）是否被安装清单显式列出、`psd_decoder\plugin.toml` 元数据是否完整、卸载是否清理空目录。主程序尚未构建完成时，`[Files]` 源文件存在性一项标 `SKIP（构建中）`，不算 FAIL。全部通过时退出码 0，任一失败退出码 1。
+
+## 9. 随包插件
+
+安装清单逐个文件安装 `dist\plugins\svg_decoder\`（`plugin.toml` + `svg_decoder.dll`）与 `dist\plugins\psd_decoder\`（`plugin.toml` + `psd_decoder.dll`）；卸载只删除这两个随包插件的文件与空目录，用户自行放进 `plugins\` 的其它插件保留。PSD 插件单独构建：
+
+```powershell
+cd crates\psd_decoder
+cargo build --release
+# 把 target\release\psd_decoder.dll 与 plugin.toml 复制到 dist\plugins\psd_decoder\
+cd ..\..
+python scripts\verify_psd.py
+```

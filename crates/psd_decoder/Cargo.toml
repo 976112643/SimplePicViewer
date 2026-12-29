@@ -1,0 +1,20 @@
+[package]
+name = "psd_decoder"
+version = "0.1.0"
+edition = "2024"
+description = "PSD/PSB decoder plugin for SimplePicViewer (ABI v1)"
+
+# 独立 workspace：不并入主工程的 members，避免改动根 Cargo.toml。
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+name = "psd_decoder"
+
+[dependencies]
+plugin_api = { path = "../plugin_api" }
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+strip = "symbols"

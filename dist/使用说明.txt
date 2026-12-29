@@ -55,13 +55,15 @@
     Windows 11：会直接打开「简单图片查看器」的默认应用设置页，逐项设为默认即可。
   确认之后，双击这些格式的图片即由简单图片查看器打开；未确认前仍由你原来的默认程序打开。
   以后也可以在设置弹窗「文件关联」页勾选格式，再点「打开默认应用设置」重新确认。
-  安装包已登记 .jpg / .jpeg / .png / .gif / .webp / .bmp / .tif / .tiff / .heic / .heif / .cr2 / .nef / .arw，
+  安装包已登记 .jpg / .jpeg / .png / .gif / .webp / .bmp / .tif / .tiff / .heic / .heif / .cr2 / .nef / .arw / .psd / .psb，
   并注册右键菜单「用简单图片查看器打开」和「打开方式」列表项。
   命令行：SimplePicViewer.exe --assoc-dialog 打开默认应用引导卡片并拉起系统设置；
           SimplePicViewer.exe --set-default  只登记全部格式并直接打开系统「默认应用」设置页。
 
 插件
   plugins\svg_decoder 提供 SVG 解码（矢量图按原始尺寸渲染）。
+  plugins\psd_decoder 提供 PSD / PSB 解码（读取合成图：RGB / RGBA、16 位、灰度、CMYK）。
+  设置弹窗「插件」页可单独开关随包插件，开关立即生效，无需重启；关闭后打开对应格式会提示开启。
   其它格式想扩展，把插件放进 plugins\<名字>\ 即可，卸载程序不会删这个目录。
 
 支持的格式
@@ -69,5 +71,6 @@
   手机与相机：HEIC/HEIF（自带解码，不需要装系统扩展）
   相机 RAW：CR2/CR3/CRW/NEF/NRW/ARW/SRF/SR2/DNG/RAF/ORF/RW2/PEF/SRW（自带解码）
   矢量：SVG（随包插件）
+  Photoshop：PSD / PSB（随包插件，读取合成图）
   写出：JPG/PNG/BMP/TIF/GIF/ICO/WEBP
   设置弹窗「插件」页显示的是这台机器上实际可用的清单。

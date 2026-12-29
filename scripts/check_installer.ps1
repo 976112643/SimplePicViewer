@@ -220,6 +220,25 @@ if ($missingFiles.Count -eq 0) {
     Add-Skip '[Files] 源文件存在性' ('跳过（构建中），暂未找到：' + ($missingFiles -join ' | '))
 }
 
+# ---- 10b. 随包插件（PSD 解码插件）打包与元数据 ----
+$psdDir  = Join-Path $projectRoot 'dist\plugins\psd_decoder'
+$psdToml = Join-Path $psdDir 'plugin.toml'
+$psdDll  = Join-Path $psdDir 'psd_decoder.dll'
+Add-Check ($iss -match [regex]::Escape('Source: "..\dist\plugins\psd_decoder\plugin.toml"')) '安装清单显式包含 psd_decoder\plugin.toml'
+Add-Check ($iss -match [regex]::Escape('Source: "..\dist\plugins\psd_decoder\psd_decoder.dll"')) '安装清单显式包含 psd_decoder\psd_decoder.dll'
+Add-Check ($iss -match [regex]::Escape('Type: dirifempty; Name: "{app}\plugins\psd_decoder"')) '卸载清理包含 psd_decoder 空目录'
+Add-Check (Test-Path -LiteralPath $psdToml) 'PSD 插件 plugin.toml 存在' $psdToml
+Add-Check (Test-Path -LiteralPath $psdDll) 'PSD 插件 psd_decoder.dll 存在' $psdDll
+if (Test-Path -LiteralPath $psdToml) {
+    $tomlText = Get-Content -LiteralPath $psdToml -Raw -Encoding UTF8
+    $metaOk = ($tomlText -match 'id\s*=\s*"psd_decoder"') -and
+              ($tomlText -match 'kind\s*=\s*"decoder"') -and
+              ($tomlText -match 'api_version\s*=\s*1') -and
+              ($tomlText -match 'entry\s*=\s*"psd_decoder\.dll"') -and
+              ($tomlText -match '"psd"') -and ($tomlText -match '"psb"')
+    Add-Check $metaOk 'PSD 插件 plugin.toml 元数据完整（id/kind/api/entry/psd+psb）'
+}
+
 # ---- 11. 卸载覆盖：注册段写入的每个键/值都在清理范围内 ----
 # uninsdeletekey 覆盖整棵子键；uninsdeletevalue 覆盖本值。
 $progIdEntry = $regEntries | Where-Object { $_.Subkey -eq $progIdPath } | Select-Object -First 1

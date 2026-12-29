@@ -68,8 +68,11 @@ Source: "..\_target\release\SimplePicViewer.exe"; DestDir: "{app}"; DestName: "{
 Source: "..\dist\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; 应用图标（与 exe 资源内嵌图标同一套），供快捷方式与卸载项引用
 Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
-; 随包插件（SVG 解码等）；卸载时删除随包文件，用户自行添加的插件保留
-Source: "..\dist\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 随包插件：按清单显式安装（SVG / PSD 解码插件），卸载只删随包文件与空目录，用户自行添加的插件保留
+Source: "..\dist\plugins\svg_decoder\plugin.toml"; DestDir: "{app}\plugins\svg_decoder"; Flags: ignoreversion
+Source: "..\dist\plugins\svg_decoder\svg_decoder.dll"; DestDir: "{app}\plugins\svg_decoder"; Flags: ignoreversion
+Source: "..\dist\plugins\psd_decoder\plugin.toml"; DestDir: "{app}\plugins\psd_decoder"; Flags: ignoreversion
+Source: "..\dist\plugins\psd_decoder\psd_decoder.dll"; DestDir: "{app}\plugins\psd_decoder"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\icon.ico"
@@ -112,6 +115,8 @@ Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities\FileAssociations"; ValueTyp
 Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cr2"; ValueData: "{#ProgID}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".nef"; ValueData: "{#ProgID}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".arw"; ValueData: "{#ProgID}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".psd"; ValueData: "{#ProgID}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\{#AppKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".psb"; ValueData: "{#ProgID}"; Flags: uninsdeletekey
 
 ; 3) RegisteredApplications —— Software\RegisteredApplications
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppKey}"; ValueData: "Software\{#AppKey}\Capabilities"; Flags: uninsdeletevalue
@@ -135,6 +140,8 @@ Root: HKCU; Subkey: "Software\Classes\.heif\OpenWithProgids"; ValueType: string;
 Root: HKCU; Subkey: "Software\Classes\.cr2\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.nef\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.arw\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.psd\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.psb\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue
 
 [Run]
 ; 默认勾选的任务：打开主程序的默认应用引导卡片，并自动拉起系统「默认应用」设置页。
@@ -145,6 +152,7 @@ Filename: "{app}\{#AppExe}"; Description: "启动简单图片查看器"; Tasks: 
 ; 卸载时清理安装目录（仅删空目录，用户自行放入的文件/插件保留）；注册表项由 [Registry] 的 uninsdelete* 清理。
 [UninstallDelete]
 Type: dirifempty; Name: "{app}\plugins\svg_decoder"
+Type: dirifempty; Name: "{app}\plugins\psd_decoder"
 Type: dirifempty; Name: "{app}\plugins"
 Type: dirifempty; Name: "{app}"
 

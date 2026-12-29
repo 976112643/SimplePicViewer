@@ -9,10 +9,24 @@
 use std::path::{Path, PathBuf};
 
 use plugin_api::{
-    API_VERSION, DecoderVtable, ENTRY_SYMBOL, IV_OK, KIND_DECODER, KIND_EXPORTER, KIND_TOOL, PluginRoot,
-    check_header,
+    API_VERSION, DecoderVtable, ENTRY_SYMBOL, IV_ERR_DECODE, IV_ERR_IO, IV_ERR_PANIC,
+    IV_ERR_TOO_LARGE, IV_ERR_UNSUPPORTED, IV_OK, KIND_DECODER, KIND_EXPORTER, KIND_TOOL,
+    PluginRoot, check_header,
 };
 use serde::Deserialize;
+
+/// 插件返回的错误码 → 用户可读文案。
+fn rc_message(rc: i32) -> String {
+    let msg = match rc {
+        IV_ERR_UNSUPPORTED => "插件不支持该文件（颜色模式、位深或压缩方式不受支持）",
+        IV_ERR_IO => "插件读取文件失败",
+        IV_ERR_DECODE => "文件内容损坏或不是有效的图片文件",
+        IV_ERR_PANIC => "插件解码时发生内部错误",
+        IV_ERR_TOO_LARGE => "图像尺寸超过解码上限",
+        _ => "插件返回未知错误",
+    };
+    format!("{msg}（错误码 {rc}）")
+}
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Manifest {
@@ -69,17 +83,37 @@ impl Plugin {
             let mut img = plugin_api::IvImage::empty();
             let rc = f(utf8.as_ptr(), utf8.len(), &mut img);
             if rc != IV_OK {
-                return Err(format!("插件返回错误码 {rc}"));
+                if let Some(free) = free {
+                    free(&mut img);
+                }
+                return Err(rc_message(rc));
             }
+            let expected = (img.width as usize)
+                .checked_mul(img.height as usize)
+                .and_then(|n| n.checked_mul(4));
             if img.data.is_null() || img.data_len == 0 {
+                if let Some(free) = free {
+                    free(&mut img);
+                }
                 return Err("插件返回空图像".to_string());
             }
+            if img.width == 0 || img.height == 0 || expected != Some(img.data_len) {
+                let detail = format!(
+                    "插件返回图像尺寸与像素长度不匹配：{}×{} / {} 字节",
+                    img.width, img.height, img.data_len
+                );
+                if let Some(free) = free {
+                    free(&mut img);
+                }
+                return Err(detail);
+            }
+            let (w, h) = (img.width, img.height);
             let slice = std::slice::from_raw_parts(img.data, img.data_len);
             let out = slice.to_vec();
             if let Some(free) = free {
                 free(&mut img);
             }
-            Ok((img.width, img.height, out))
+            Ok((w, h, out))
         }));
         match res {
             Ok(v) => v,
@@ -171,6 +205,14 @@ impl PluginHost {
             host.plugins.push(Plugin { manifest, dir: pdir, enabled, lib: Some(lib), root });
         }
         host
+    }
+
+    /// 是否存在任何声明了该扩展名的解码插件（不论当前是否启用）。
+    pub fn has_decoder_for_ext(&self, ext: &str) -> bool {
+        self.plugins.iter().any(|p| {
+            p.kind() == "decoder"
+                && p.manifest.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext))
+        })
     }
 
     /// 按扩展名找一个启用的解码插件。

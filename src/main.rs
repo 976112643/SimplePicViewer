@@ -126,6 +126,7 @@ fn main() -> eframe::Result<()> {
     let mut bench2_out: Option<PathBuf> = None;
     let mut bench2_files: Vec<PathBuf> = Vec::new();
     let mut shot_dir: Option<PathBuf> = None;
+    let mut shot_cat: Option<usize> = None;
     let mut assoc_mode: Option<(bool, PathBuf)> = None;
     let mut unreg_removed: Option<Vec<String>> = None;
     let mut plugins_mode: Option<Option<PathBuf>> = None;
@@ -160,6 +161,10 @@ fn main() -> eframe::Result<()> {
                 }
             }
             "--shot" => shot_dir = args.next().map(PathBuf::from),
+            // 自检截图：指定最后一张设置页截图的分类索引（0 常规 / 1 文件关联 / 2 外观 / 3 插件 / 4 快捷键）
+            "--shot-cat" => {
+                shot_cat = args.next().and_then(|v| v.parse::<usize>().ok());
+            }
             // 内存自检：--mem <out.json> <图片...>（按序打开采样 + 启动阶段打点）
             "--mem" => {
                 mem_out = args.next().map(PathBuf::from);
@@ -239,10 +244,18 @@ fn main() -> eframe::Result<()> {
             native::heif_available(),
             native::raw_available()
         );
+        let settings = settings::Settings::load();
+        let host = plugins::PluginHost::load_all(|id, d| settings.plugin_on(id, d));
         let mut bad = 0;
         for f in &decode_files {
             let t0 = Instant::now();
-            match decode::decode_file(f) {
+            let ext = f
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let plugin_id = host.decoder_for_ext(&ext).map(|p| p.manifest.id.clone());
+            match decode::decode_file_with_host(&host, f) {
                 Ok(d) => {
                     // 取样校验：全零像素说明解出来是空图
                     let n = d.pixels.len() / 4;
@@ -259,8 +272,9 @@ fn main() -> eframe::Result<()> {
                         i += step;
                     }
                     println!(
-                        "DECODE OK file={} {}×{} orient={} px={} ms={:.1} samples={} nonzero={} sum={} total_ms={:.1}",
+                        "DECODE OK file={} plugin={} {}×{} orient={} px={} ms={:.1} samples={} nonzero={} sum={} total_ms={:.1}",
                         f.display(),
+                        plugin_id.as_deref().unwrap_or("builtin"),
                         d.src_w,
                         d.src_h,
                         d.orientation,
@@ -274,7 +288,12 @@ fn main() -> eframe::Result<()> {
                 }
                 Err(e) => {
                     bad += 1;
-                    println!("DECODE ERR file={} {}", f.display(), e);
+                    println!(
+                        "DECODE ERR file={} plugin={} {}",
+                        f.display(),
+                        plugin_id.as_deref().unwrap_or("builtin"),
+                        e
+                    );
                 }
             }
         }
@@ -348,7 +367,8 @@ fn main() -> eframe::Result<()> {
 
     // 插件链路自检：扫描 → api_version 校验 → 加载 → 调用（可选探针文件），不打 GUI
     if let Some(probe) = plugins_mode {
-        let host = plugins::PluginHost::load_all(|_id, d| d);
+        let settings = settings::Settings::load();
+        let host = plugins::PluginHost::load_all(|id, d| settings.plugin_on(id, d));
         let dir = plugins::PluginHost::plugins_dir();
         println!("PLUGINS_DIR {}", dir.display());
         for p in &host.plugins {
@@ -383,13 +403,19 @@ fn main() -> eframe::Result<()> {
                     ),
                     Err(e) => println!("DECODE ERR plugin={} {e}", p.manifest.id),
                 },
-                None => println!("DECODE SKIP 没有处理 .{ext} 的插件（应回退内置解码）"),
+                None => {
+                    if host.has_decoder_for_ext(&ext) {
+                        println!("DECODE SKIP 插件已关闭 ext=.{ext}（可在 设置 → 插件 中开启）");
+                    } else {
+                        println!("DECODE SKIP 没有处理 .{ext} 的插件（应回退内置解码）");
+                    }
+                }
             }
         }
         return Ok(());
     }
 
-    let app_args = app::Args { open, bench_out, bench_files, bench2_out, bench2_files, shot_dir, mem_out, mem_files, assoc_prompt: assoc_dialog };
+    let app_args = app::Args { open, bench_out, bench_files, bench2_out, bench2_files, shot_dir, shot_cat, mem_out, mem_files, assoc_prompt: assoc_dialog };
 
     // 内存自检：在 eframe 之前先记一个点（此时只有进程本体 + 已加载 DLL）
     if app_args.mem_out.is_some() {

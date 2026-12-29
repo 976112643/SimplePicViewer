@@ -48,6 +48,7 @@ fn default_theme() -> String {
 fn default_assoc_exts() -> Vec<String> {
     [
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "cr2", "nef", "arw",
+        "psd", "psb",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -55,6 +56,12 @@ fn default_assoc_exts() -> Vec<String> {
 }
 
 pub fn dir() -> PathBuf {
+    // 自检/自动化可用环境变量隔离配置目录，不影响正常使用时的 %APPDATA% 路径。
+    if let Ok(d) = std::env::var("PICVIEWER_SETTINGS_DIR") {
+        if !d.trim().is_empty() {
+            return PathBuf::from(d);
+        }
+    }
     let base =
         std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
     base.join("SimplePicViewer")

@@ -31,6 +31,7 @@ pub const FORMAT_GROUPS: &[FormatGroup] = &[
     FormatGroup { label: "TIFF", exts: &["tif", "tiff"] },
     FormatGroup { label: "HEIC", exts: &["heic", "heif"] },
     FormatGroup { label: "RAW", exts: &["cr2", "nef", "arw"] },
+    FormatGroup { label: "PSD", exts: &["psd", "psb"] },
 ];
 
 // ---------------- 最小 Win32 FFI ----------------
