@@ -17,6 +17,7 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $projectRoot = Split-Path -Parent $scriptDir
 $issPath  = Join-Path $scriptDir 'SimplePicViewer.iss'
 $assocPath = Join-Path $projectRoot 'src\assoc.rs'
+$versionPath = Join-Path $projectRoot 'VERSION'
 
 $script:failCount = 0
 $script:passCount = 0
@@ -89,6 +90,7 @@ $issProgID  = Get-IssDefine $iss 'ProgID'
 $issAppKey  = Get-IssDefine $iss 'AppKey'
 $issMenu    = Get-IssDefine $iss 'MenuLabel'
 $issAppExe  = Get-IssDefine $iss 'AppExe'
+$issAppVersion = Get-IssDefine $iss 'AppVersion'
 
 Add-Check ($issAppName -eq '简单图片查看器') '安装显示名（AppName）正确' "AppName=$issAppName"
 Add-Check ($issProgID -eq $assocProgID) 'ProgID 一致' "iss=$issProgID assoc=$assocProgID"
@@ -102,6 +104,7 @@ $issExpanded = $issExpanded -replace [regex]::Escape('{#ProgID}'),  $issProgID
 $issExpanded = $issExpanded -replace [regex]::Escape('{#AppKey}'),  $issAppKey
 $issExpanded = $issExpanded -replace [regex]::Escape('{#MenuLabel}'), $issMenu
 $issExpanded = $issExpanded -replace [regex]::Escape('{#AppExe}'),   $issAppExe
+$issExpanded = $issExpanded -replace [regex]::Escape('{#AppVersion}'), [string]$issAppVersion
 
 # ---- 3. 拆分 iss 活跃行（只去掉分号开头的注释行；行内 ; 是字段分隔符，不能截） ----
 $issLines = $issExpanded -split "`r?`n" | ForEach-Object {
@@ -118,7 +121,40 @@ foreach ($sec in $requiredSections) {
 
 # ---- 4b. 安装目录 / 输出名 ----
 Add-Check ($issExpanded -match [regex]::Escape("DefaultDirName={autopf}\$issAppKey")) '默认安装目录为 {autopf}\<APP_KEY>'
-Add-Check ($issExpanded -match 'OutputBaseFilename=SimplePicViewer-Setup-0\.1\.0') '安装包输出名为 SimplePicViewer-Setup-0.1.0.exe'
+
+# ---- 4c. 版本号：VERSION（日期 + 当日版数）为唯一来源，安装包/脚本/Cargo/文档保持一致 ----
+$version = ''
+if (Test-Path -LiteralPath $versionPath) {
+    $version = (Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8).Trim()
+}
+$verOk = $version -match '^\d{8}-[1-9]\d*$'
+Add-Check $verOk 'VERSION 为「日期 + 当日版数」格式（YYYYMMDD-N）' "VERSION=$version"
+Add-Check ($null -ne $issAppVersion -and $issAppVersion -eq $version) '安装脚本 AppVersion 与 VERSION 一致' "iss=$issAppVersion VERSION=$version"
+Add-Check ($issExpanded -match [regex]::Escape("OutputBaseFilename=SimplePicViewer-Setup-$version")) '安装包输出名使用日期 + 当日版数' "SimplePicViewer-Setup-$version.exe"
+
+$cargoPath = Join-Path $projectRoot 'Cargo.toml'
+if ($verOk -and (Test-Path -LiteralPath $cargoPath)) {
+    $cargoText = Get-Content -LiteralPath $cargoPath -Raw -Encoding UTF8
+    $dateSemver = '{0}.{1}.{2}' -f $version.Substring(0, 4), $version.Substring(4, 2), $version.Substring(6, 2)
+    $cargoVer = [regex]::Match($cargoText, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+    Add-Check ($cargoVer -eq $dateSemver) 'Cargo.toml 版本与日期等价 semver 一致' "Cargo.toml=$cargoVer 期望=$dateSemver"
+}
+if ($verOk) {
+    $usagePath = Join-Path $projectRoot 'dist\使用说明.txt'
+    $usageOk = (Test-Path -LiteralPath $usagePath) -and ((Get-Content -LiteralPath $usagePath -Raw -Encoding UTF8) -match ('^简单图片查看器\s+' + [regex]::Escape($version)))
+    Add-Check $usageOk '使用说明首行版本与 VERSION 一致' "VERSION=$version"
+    $readmePath = Join-Path $projectRoot 'README.md'
+    if (Test-Path -LiteralPath $readmePath) {
+        $readmeText = Get-Content -LiteralPath $readmePath -Raw -Encoding UTF8
+        Add-Check ($readmeText -match ('version-' + [regex]::Escape($version) + '-')) 'README 版本徽章与 VERSION 一致'
+        Add-Check ($readmeText.Contains("SimplePicViewer-Setup-$version.exe")) 'README 安装包文件名与 VERSION 一致'
+    }
+    $packDocPath = Join-Path $scriptDir 'README-打包.md'
+    if (Test-Path -LiteralPath $packDocPath) {
+        $packDocText = Get-Content -LiteralPath $packDocPath -Raw -Encoding UTF8
+        Add-Check ($packDocText.Contains("SimplePicViewer-Setup-$version.exe")) '打包说明安装包文件名与 VERSION 一致'
+    }
+}
 
 # ---- 5. 解析注册表活跃行 ----
 $regLines = $issLines | Where-Object { $_ -match 'Root:\s*(HKCU|HKLM)' }

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.1.0-4C9EFF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-20261230-1-4C9EFF?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square">
   <img alt="renderer" src="https://img.shields.io/badge/renderer-egui%20%2B%20wgpu-0F766E?style=flat-square">
@@ -92,7 +92,7 @@
 
 系统要求：**Windows 10 / 11 x64**。
 
-1. 运行安装包 `SimplePicViewer-Setup-0.1.0.exe`，按向导完成安装。
+1. 运行安装包 `SimplePicViewer-Setup-20261230-1.exe`，按向导完成安装。
 2. 安装向导的任务页默认勾选「将简单图片查看器设为默认图片查看器（安装完成后打开系统默认应用设置）」。
 3. 安装完成后会打开引导卡片并拉起 Windows「默认应用」设置页，按提示确认一次即可。
 
@@ -121,11 +121,13 @@ Windows 10 / 11 的默认程序受系统保护，安装器和程序不会静默�
 ### 编译主程序
 
 ```powershell
-cargo build --release
-# 产物：target\release\SimplePicViewer.exe
+cargo build --release --target-dir _target
+# 产物：_target\release\SimplePicViewer.exe
 ```
 
 `SimplePicViewer.exe` 为单文件程序，不依赖额外 DLL 或 VC 运行库。SVG / PSD 解码由随包插件提供（`dist\plugins\`）。
+
+版本号采用「日期 + 当日版数」（如 `20261230-1`），由仓库根目录 `VERSION` 统一维护：程序界面与 `--version` 通过 `build.rs` 读取该文件，`scripts\build.ps1` 每次出包自动递增并同步 Cargo.toml、安装脚本与文档。
 
 ### 随包插件（SVG / PSD）
 
@@ -145,11 +147,13 @@ python scripts\verify_psd.py          # PSD/PSB 插件与样本自检（无界�
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
-# 产物：scripts\out\SimplePicViewer-Setup-0.1.0.exe
+# 自动递增版本号并输出：dist\SimplePicViewer-Setup-20261230-1.exe
+# （scripts\out\ 同步生成；同一天再次运行自动递增为 -2、-3…）
 ```
 
+- 出包脚本默认自动递增 `VERSION`、重新编译主程序、生成安装包并同步到 `dist\`；`-NoBump` 沿用当前版本，`-SkipCargoBuild` 跳过编译
 - 打包前静态自检：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check_installer.ps1`
-- 单元测试：`cargo test --bin SimplePicViewer`
+- 单元测试：`cargo test --release --target-dir _target`
 - 详细打包与注册表说明见 [scripts/README-打包.md](scripts/README-打包.md)
 
 ---

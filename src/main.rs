@@ -8,6 +8,7 @@
 //! - `--bench2 <out.json> <big> <thumbdir>` 第二阶段编辑/缩略图实测
 //! - `--shot <dir> [img]` 出运行截图
 //! - `--plugins [探针]` 插件链路自检；`--decode <文件...>` 解码自检（含自带 HEIC/RAW）
+//! - `--version` 打印当前版本号（日期 + 当日版数，如 20261230-1）
 //! - `--assoc-reg <dir.json>` / `--assoc-unreg <dir.json>` 注册表写/清理（供脚本点验）
 //! - `--assoc-dialog` 登记全部图片格式并打开默认应用引导卡片（同时拉起系统「默认应用」设置页）
 //! - `--set-default` 登记全部图片格式并直接打开系统「默认应用」设置页（不开主窗口）
@@ -40,6 +41,9 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 static LOG_T0: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// 应用版本号（日期 + 当日版数，如 `20261230-1`），由 build.rs 从仓库根目录 VERSION 注入。
+pub const APP_VERSION: &str = env!("PICVIEWER_VERSION");
 
 /// `--tab-once`：首帧往 egui 事件队列里塞一个 Tab 键事件（截图/自检用）。
 /// 本机自动化环境无法注入系统级键盘事件，这条通路用来验证 Tab 处理分支本身。
@@ -140,6 +144,10 @@ fn main() -> eframe::Result<()> {
 
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--version" | "-V" => {
+                println!("SimplePicViewer {}", APP_VERSION);
+                return Ok(());
+            }
             "--present" => {
                 present_arg = args.next();
             }

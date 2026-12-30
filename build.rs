@@ -58,6 +58,16 @@ fn main() {
     let lib = root.join("vendor").join("lib");
     println!("cargo:rerun-if-changed={}", lib.display());
 
+    // 版本号唯一来源：仓库根目录 VERSION（格式 YYYYMMDD-N）。
+    let version_file = root.join("VERSION");
+    println!("cargo:rerun-if-changed={}", version_file.display());
+    let app_version = std::fs::read_to_string(&version_file)
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "0.0.0-0".to_string());
+    println!("cargo:rustc-env=PICVIEWER_VERSION={app_version}");
+
     let has = |name: &str| lib.join(name).exists();
 
     if has("LibRaw.lib") {

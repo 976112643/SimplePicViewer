@@ -3493,6 +3493,12 @@ impl App {
                                 ui.label(
                                     egui::RichText::new("设置").size(16.0).strong().color(theme.text),
                                 );
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new(format!("v{}", crate::APP_VERSION))
+                                        .size(11.5)
+                                        .color(theme.text_dim),
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {

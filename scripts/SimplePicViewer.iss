@@ -1,5 +1,8 @@
-﻿; =============================================================================
-; 简单图片查看器 0.1.0 — Inno Setup 安装脚本
+; =============================================================================
+; 简单图片查看器 20261230-1 — Inno Setup 安装脚本
+;
+; 版本号由仓库根目录 VERSION 统一维护（日期 + 当日版数，由 scripts\version.ps1 自动递增并
+; 同步本脚本的 AppVersion 默认值）；build.ps1 也可用 /DAppVersion=... 在编译期覆盖。
 ;
 ; 安装形态：per-user（免管理员），默认装到 {autopf}\SimplePicViewer，
 ; 注册表全部写入 HKCU，不碰 HKLM。
@@ -15,7 +18,9 @@
 ; =============================================================================
 
 #define AppName "简单图片查看器"
-#define AppVersion "0.1.0"
+#ifndef AppVersion
+#define AppVersion "20261230-1"
+#endif
 #define AppExe "SimplePicViewer.exe"
 #define ProgID "SimplePicViewer.Image"
 #define AppKey "SimplePicViewer"
@@ -43,7 +48,7 @@ DisableProgramGroupPage=yes
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\icon.ico
 OutputDir=out
-OutputBaseFilename=SimplePicViewer-Setup-0.1.0
+OutputBaseFilename=SimplePicViewer-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

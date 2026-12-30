@@ -4,12 +4,13 @@
 
 ```
 E:\0Projects\rust_projects\picviewer\
+├── VERSION                            # 版本号唯一来源（YYYYMMDD-N，如 20261230-1）
 ├── _target\release\
-│   └── SimplePicViewer.exe          # 主程序（cargo build --release 产物；单文件，无 DLL、无 VC 运行库依赖）
+│   └── SimplePicViewer.exe          # 主程序（cargo build --release --target-dir _target 产物；单文件，无 DLL、无 VC 运行库依赖）
 ├── dist\
 │   ├── SimplePicViewer.exe
 │   ├── 使用说明.txt
-│   ├── SimplePicViewer-Setup-0.1.0.exe  # 打包后拷入的安装包
+│   ├── SimplePicViewer-Setup-20261230-1.exe  # 打包后同步到 dist 的安装包（文件名由 VERSION 决定）
 │   └── plugins\                     # 随包插件（安装清单按文件显式列出）
 │       ├── svg_decoder\             # SVG 解码
 │       └── psd_decoder\             # PSD / PSB 解码
@@ -18,8 +19,9 @@ E:\0Projects\rust_projects\picviewer\
 ├── src\
 │   └── assoc.rs                     # 文件关联/右键项注册表定义的权威来源
 └── scripts\
+    ├── version.ps1                  # 版本号自动递增（日期 + 当日版数）并同步脚本/文档
     ├── SimplePicViewer.iss          # Inno Setup 安装脚本
-    ├── build.ps1                    # 一键出包脚本（定位 iscc 并编译）
+    ├── build.ps1                    # 一键出包脚本（递增版本 → 编译 → iscc → 同步 dist）
     ├── check_installer.ps1          # 静态自检脚本（只读，不写注册表）
     ├── README-打包.md               # 本说明
     └── out\                         # 出包产物目录（build.ps1 自动创建）
@@ -41,22 +43,38 @@ E:\0Projects\rust_projects\picviewer\
 | 右键菜单文案 | 用简单图片查看器打开 |
 | 默认安装目录 | `{autopf}\SimplePicViewer`（per-user，即 `%LocalAppData%\Programs\SimplePicViewer`） |
 | 配置目录 | `%APPDATA%\SimplePicViewer\settings.json`（程序自身读写，安装脚本不创建；保存主题、玻璃效果开关与上次普通窗口尺寸） |
-| 安装包输出 | `SimplePicViewer-Setup-0.1.0.exe` |
+| 安装包输出 | `SimplePicViewer-Setup-20261230-1.exe`（`SimplePicViewer-Setup-{#AppVersion}.exe`，随 VERSION 变化） |
+| 版本号 | `VERSION`（根目录，`YYYYMMDD-N`）；`build.ps1` 自动按当天递增，Cargo.toml 写等价 semver `YYYY.MM.DD` |
 | 默认应用可选任务 | `defaultapp`（默认勾选）：安装完成后启动主程序 `--assoc-dialog`，打开引导卡片并拉起系统「默认应用」设置页 |
 | 默认应用命令行 | `SimplePicViewer.exe --assoc-dialog`（引导卡片 + 系统设置）；`SimplePicViewer.exe --set-default`（仅打开系统设置） |
 
 ## 3. 一条命令出包
 
-先确认主程序已构建出 `_target\release\SimplePicViewer.exe`、随包插件已就位于 `dist\plugins\svg_decoder\` 与 `dist\plugins\psd_decoder\`，然后在项目根目录 `E:\0Projects\rust_projects\picviewer` 下：
+在项目根目录 `E:\0Projects\rust_projects\picviewer` 下直接运行：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
-Copy-Item scripts\out\SimplePicViewer-Setup-0.1.0.exe dist\ -Force
 ```
 
-- 脚本先在 `PATH` 上找 `iscc.exe`，找不到再查下面的常见安装目录；
-- 找到后直接编译 `scripts\SimplePicViewer.iss`，产物落到 `scripts\out\`，再拷一份到 `dist\` 作为发布产物；
+脚本按顺序自动完成：
+
+1. 调用 `scripts\version.ps1 -Bump`：按当前日期递增根目录 `VERSION`（同一天再次出包自动从 `YYYYMMDD-1` 变为 `YYYYMMDD-2`，换天重置为当天 `-1`），并同步：
+   - `Cargo.toml` 的 package version（日期等价 semver，如 `2026.12.30`）
+   - `scripts\SimplePicViewer.iss` 的 `AppVersion` 默认值与注释版本
+   - `README.md` 版本徽章与安装包文件名示例
+   - `dist\使用说明.txt` 首行版本
+   - 本说明中的安装包文件名示例
+2. 执行 `cargo build --release --target-dir _target`，把新版本号编进主程序；
+3. 定位 `iscc.exe` 编译 `scripts\SimplePicViewer.iss` 到 `scripts\out\`（自动清掉该目录旧版本安装包）；
+4. 将主程序与安装包同步到 `dist\`（并清掉 `dist\` 旧版本安装包）。
+
+可选参数：
+
+- `-NoBump`：不递增版本，沿用当前 `VERSION` 重打安装包；
+- `-SkipCargoBuild`：跳过 `cargo build`（仅在确认 `_target\release\SimplePicViewer.exe` 已内嵌当前版本时使用）。
+
 - 找不到 Inno Setup 时：打印「未安装 Inno Setup，需用户安装后重试」并以**退出码 2** 退出，**不会**自动下载或安装 Inno Setup。
+- 仅查看或手动递增版本：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\version.ps1 -Show` / `-Bump`。
 
 ## 4. iscc 常见安装路径
 
@@ -78,8 +96,8 @@ Inno Setup 6 官网：https://jrsoftware.org/isdl.php （需本机已安装；�
 编译成功后，安装包位于（并同步一份到 `dist\`）：
 
 ```
-E:\0Projects\rust_projects\picviewer\scripts\out\SimplePicViewer-Setup-0.1.0.exe
-E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-0.1.0.exe
+E:\0Projects\rust_projects\picviewer\scripts\out\SimplePicViewer-Setup-20261230-1.exe
+E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-20261230-1.exe
 ```
 
 安装形态：**per-user**，免管理员；注册表全部写 `HKCU`，不写 `HKLM`。
@@ -89,7 +107,7 @@ E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-0.1.0.exe
 ### 静默安装
 
 ```powershell
-SimplePicViewer-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+SimplePicViewer-Setup-20261230-1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 ```
 
 常用可选参数：
