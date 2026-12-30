@@ -24,6 +24,15 @@ pub struct Settings {
     pub max_decode_mp: u32,
     /// 打开文件时是否自动适应窗口。
     pub fit_on_open: bool,
+    /// 外观：主窗口背景玻璃（系统亚克力 / 模糊）效果，默认关闭。
+    #[serde(default)]
+    pub glass: bool,
+    /// 上次退出时普通窗口的逻辑宽度（points，0 = 尚无记录，使用默认尺寸）。
+    #[serde(default)]
+    pub window_w: f32,
+    /// 上次退出时普通窗口的逻辑高度（points，0 = 尚无记录）。
+    #[serde(default)]
+    pub window_h: f32,
 }
 
 impl Default for Settings {
@@ -37,6 +46,9 @@ impl Default for Settings {
             cache_mb: 512,
             max_decode_mp: 320,
             fit_on_open: true,
+            glass: false,
+            window_w: 0.0,
+            window_h: 0.0,
         }
     }
 }
@@ -98,7 +110,16 @@ impl Settings {
         let d = dir();
         std::fs::create_dir_all(&d)?;
         let s = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into());
-        std::fs::write(d.join("settings.json"), s)
+        // 先写同目录临时文件再原子替换，避免写到一半退出（或读取方读到半截文件）导致配置损坏。
+        let tmp = d.join("settings.json.tmp");
+        std::fs::write(&tmp, s)?;
+        match std::fs::rename(&tmp, d.join("settings.json")) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
     }
 
     pub fn plugin_on(&self, id: &str, default: bool) -> bool {

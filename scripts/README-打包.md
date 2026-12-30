@@ -40,7 +40,7 @@ E:\0Projects\rust_projects\picviewer\
 | ProgID | SimplePicViewer.Image |
 | 右键菜单文案 | 用简单图片查看器打开 |
 | 默认安装目录 | `{autopf}\SimplePicViewer`（per-user，即 `%LocalAppData%\Programs\SimplePicViewer`） |
-| 配置目录 | `%APPDATA%\SimplePicViewer\settings.json`（程序自身读写，安装脚本不创建） |
+| 配置目录 | `%APPDATA%\SimplePicViewer\settings.json`（程序自身读写，安装脚本不创建；保存主题、玻璃效果开关与上次普通窗口尺寸） |
 | 安装包输出 | `SimplePicViewer-Setup-0.1.0.exe` |
 | 默认应用可选任务 | `defaultapp`（默认勾选）：安装完成后启动主程序 `--assoc-dialog`，打开引导卡片并拉起系统「默认应用」设置页 |
 | 默认应用命令行 | `SimplePicViewer.exe --assoc-dialog`（引导卡片 + 系统设置）；`SimplePicViewer.exe --set-default`（仅打开系统设置） |
@@ -178,3 +178,9 @@ cargo build --release
 cd ..\..
 python scripts\verify_psd.py
 ```
+
+## 10. 窗口特性与系统要求
+
+- 窗口阴影、玻璃效果均直接调用系统 API（`wndhook.rs` 的 `WM_NCCALCSIZE` / `WM_NCPAINT`，`glass.rs` 的 `DwmSetWindowAttribute` / `SetWindowCompositionAttribute`），不新增任何 DLL、运行库或安装文件，安装清单与注册表定义保持不变。
+- 玻璃效果在 Windows 11（build ≥ 22621）使用 `DWM_SYSTEMBACKDROP_TYPE` 系统亚克力，在 Windows 10 1809 及以上使用 `SetWindowCompositionAttribute` 窗口模糊；透明合成依赖当前 wgpu 图形后端的交换链 alpha 能力（Vulkan 支持 `PreMultiplied`，DX12 仅 `Opaque`）。程序启动时自动探测，不可用时在「设置 → 外观」中禁用玻璃开关并说明原因，不影响其它功能。
+- 窗口尺寸保存在 `%APPDATA%\SimplePicViewer\settings.json` 的 `window_w` / `window_h`（逻辑 points，0 表示尚无记录则使用默认约 1100×720 并居中）；最大化 / 全屏退出时不覆盖已保存的普通窗口尺寸。安装器不创建、不修改该文件。

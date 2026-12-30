@@ -24,6 +24,7 @@ mod bench2;
 mod decode;
 mod edit;
 mod encode;
+mod glass;
 mod memprobe;
 mod native;
 mod plugins;
@@ -476,13 +477,28 @@ fn main() -> eframe::Result<()> {
     let icon_rgba = include_bytes!("../assets/icon_256.rgba").to_vec();
     let window_icon = eframe::egui::IconData { rgba: icon_rgba, width: 256, height: 256 };
 
+    // 启动窗口尺寸 / 位置：没有历史记录时默认约 1100×720（按主显示器工作区自适应并居中）；
+    // 有历史记录时恢复上次的普通窗口尺寸，并夹到当前显示器工作区内（不小于最小尺寸）。
+    wndhook::enable_dpi_awareness();
+    let startup_settings = settings::Settings::load();
+    let (win_size, win_pos) = startup_window_geometry(&startup_settings);
+    log_line(&format!(
+        "[window] startup size={}x{} pos={:?} saved={}x{}",
+        win_size[0], win_size[1], win_pos, startup_settings.window_w, startup_settings.window_h
+    ));
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size(win_size)
+        .with_min_inner_size([WIN_MIN_W, WIN_MIN_H])
+        .with_transparent(true)
+        .with_decorations(false)
+        .with_icon(window_icon)
+        .with_title("简单图片查看器");
+    if let Some(p) = win_pos {
+        viewport = viewport.with_position(p);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([560.0, 420.0])
-            .with_decorations(false)
-            .with_icon(window_icon)
-            .with_title("简单图片查看器"),
+        viewport,
         vsync: true,
         wgpu_options,
         ..Default::default()
@@ -493,4 +509,44 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, app_args)))),
     )
+}
+
+/// 窗口默认尺寸（逻辑像素，约 1100×720）与最小尺寸。
+const WIN_DEFAULT_W: f32 = 1100.0;
+const WIN_DEFAULT_H: f32 = 720.0;
+const WIN_MIN_W: f32 = 560.0;
+const WIN_MIN_H: f32 = 420.0;
+
+/// 计算启动窗口尺寸与居中位置（逻辑 points）。
+/// 返回 `(尺寸, 可选位置)`；位置以主显示器工作区居中。
+fn startup_window_geometry(s: &settings::Settings) -> ([f32; 2], Option<[f32; 2]>) {
+    let scale = (wndhook::system_dpi() as f32 / 96.0).max(0.5);
+    let (work_l, work_t, work_w, work_h) = match wndhook::primary_work_area() {
+        Some((l, t, r, b)) => {
+            let overlap_w = (r - l) as f32;
+            let overlap_h = (b - t) as f32;
+            (
+                l as f32 / scale,
+                t as f32 / scale,
+                overlap_w / scale,
+                overlap_h / scale,
+            )
+        }
+        None => (0.0, 0.0, 1280.0, 800.0),
+    };
+    if work_w <= 0.0 || work_h <= 0.0 {
+        return ([WIN_DEFAULT_W, WIN_DEFAULT_H], None);
+    }
+    // 预留少量边距，窗口不顶满工作区。
+    let pad = (work_w.min(work_h) * 0.03).clamp(8.0, 48.0);
+    let hi_w = (work_w - pad * 2.0).max(1.0);
+    let hi_h = (work_h - pad * 2.0).max(1.0);
+    let has_saved = s.window_w >= WIN_MIN_W && s.window_h >= WIN_MIN_H;
+    let base_w = if has_saved { s.window_w } else { WIN_DEFAULT_W };
+    let base_h = if has_saved { s.window_h } else { WIN_DEFAULT_H };
+    let w = base_w.clamp(WIN_MIN_W.min(hi_w), hi_w);
+    let h = base_h.clamp(WIN_MIN_H.min(hi_h), hi_h);
+    let x = work_l + (work_w - w) * 0.5;
+    let y = work_t + (work_h - h) * 0.5;
+    ([w.round(), h.round()], Some([x.round(), y.round()]))
 }

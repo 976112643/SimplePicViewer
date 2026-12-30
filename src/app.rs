@@ -71,7 +71,7 @@ fn with_alpha(c: Color32, a: f32) -> Color32 {
 /// 统一「浮动表面」：bar 底 + 1px border + 圆角 + 阴影。菜单 / 弹窗 / 工具条 / 画廊都用它。
 fn surface_frame(theme: &Theme, radius: f32) -> egui::Frame {
     egui::Frame::none()
-        .fill(theme.bar)
+        .fill(theme.overlay())
         .stroke(Stroke::new(1.0, theme.border))
         .rounding(Rounding::same(radius))
         .shadow(surface_shadow(theme))
@@ -671,6 +671,16 @@ pub struct App {
     shot_armed: bool,
     /// 内存自检的切图采样状态机（`--mem` 才为 Some）
     mem: Option<crate::memprobe::MemRun>,
+    /// 当前环境是否支持玻璃效果（系统版本 / DWM / 远程桌面 + 图形后端透明合成）。
+    glass_possible: bool,
+    /// 玻璃效果当前是否生效（设置开启且环境支持）。
+    glass_on: bool,
+    /// 玻璃不可用时的原因（设置页提示用）。
+    glass_note: Option<&'static str>,
+    /// 最近一次写入 settings 的普通窗口尺寸（逻辑 points），用于去重。
+    win_saved_size: [f32; 2],
+    /// 普通窗口尺寸变化后的待保存时刻；连续缩放时不断刷新，避免频繁写盘。
+    win_size_dirty_at: Option<Instant>,
     /// 上一帧看到的窗口尺寸（点）
     win_size: [f32; 2],
     /// 最近一次窗口尺寸变化的时刻（缩放节流用）
@@ -708,15 +718,27 @@ impl App {
             settings.assoc_exts = crate::assoc::all_exts();
             let _ = settings.save();
         }
-        let theme = Theme::of(ThemeMode::parse(&settings.theme_str));
-        theme.apply(&cc.egui_ctx);
-
         let host = PluginHost::load_all(|id, d| settings.plugin_on(id, d));
         crate::memprobe::stage("插件加载之后");
         let rs = cc
             .wgpu_render_state
             .clone()
             .expect("需要 wgpu 后端（eframe 的 wgpu feature）");
+        // 玻璃效果能力探测：系统（版本 / DWM / 非远程桌面）+ 当前图形后端是否能透明合成。
+        let hwnd = crate::wndhook::hwnd();
+        let gpu_backend = rs.adapter.get_info().backend;
+        let transparent_ok = crate::glass::probe_transparent_surface(hwnd, gpu_backend);
+        let plat = crate::glass::platform_support();
+        let glass_possible = plat.is_ok() && transparent_ok;
+        let glass_note: Option<&'static str> = if !transparent_ok {
+            Some("当前图形后端不支持透明合成，已保持普通背景")
+        } else {
+            plat.err()
+        };
+        let glass_on = settings.glass && glass_possible;
+        let saved_win = [settings.window_w, settings.window_h];
+        let theme = Theme::of_glass(ThemeMode::parse(&settings.theme_str), glass_on);
+        theme.apply(&cc.egui_ctx);
         let pool_obj = TilePool::new(&rs.device, rs.target_format, settings.cache_mb);
         crate::memprobe::stage("TilePool::new 之后");
         let bgl = pool_obj.bgl();
@@ -825,6 +847,11 @@ impl App {
             shot_pending: false,
             shot_armed: false,
             mem,
+            glass_possible,
+            glass_on,
+            glass_note,
+            win_saved_size: saved_win,
+            win_size_dirty_at: None,
             win_size: [0.0, 0.0],
             resize_t: None,
             perf_last: None,
@@ -842,6 +869,24 @@ impl App {
             crate::log_line(&format!(
                 "[gpu] backend={:?} name={:?} driver={:?}",
                 gi.backend, gi.name, gi.driver_info
+            ));
+        }
+        {
+            let applied = if app.glass_on {
+                crate::glass::apply(hwnd, true, app.theme.is_light())
+            } else {
+                false
+            };
+            crate::log_line(&format!(
+                "[glass] requested={} effective={} possible={} applied={} backend={:?} build={} light={} note={:?}",
+                app.settings.glass,
+                app.glass_on,
+                app.glass_possible,
+                applied,
+                gpu_backend,
+                crate::glass::build_number(),
+                app.theme.is_light(),
+                app.glass_note
             ));
         }
         if let Ok(p) = std::env::var("PICVIEWER_LATENCY_LOG") {
@@ -939,8 +984,11 @@ impl App {
     /// 切换主题选项：立即生效并写盘。
     fn set_theme_pref(&mut self, ctx: &egui::Context, pref: ThemeMode) {
         self.settings.theme_str = pref.as_str().to_string();
-        self.theme = Theme::of(pref);
+        self.theme = Theme::of_glass(pref, self.glass_theme_on());
         self.theme.apply(ctx);
+        if self.glass_theme_on() {
+            let _ = crate::glass::apply(crate::wndhook::hwnd(), true, self.theme.is_light());
+        }
         let _ = self.settings.save();
         ctx.request_repaint();
     }
@@ -951,12 +999,105 @@ impl App {
             return;
         }
         self.theme_tick = Instant::now();
-        let t = Theme::of(ThemeMode::System);
+        let t = Theme::of_glass(ThemeMode::System, self.glass_theme_on());
         if t.mode != self.theme.mode {
             self.theme = t;
             self.theme.apply(ctx);
+            if self.glass_theme_on() {
+                let _ = crate::glass::apply(crate::wndhook::hwnd(), true, self.theme.is_light());
+            }
             ctx.request_repaint();
         }
+    }
+
+    /// 打开 / 关闭玻璃效果：持久化并立即生效（主题配色与 DWM / SWCA 一起切换）。
+    fn set_glass(&mut self, ctx: &egui::Context, on: bool) {
+        let want = on && self.glass_possible;
+        self.settings.glass = on;
+        let _ = self.settings.save();
+        if want != self.glass_on || (on && !want) {
+            self.glass_on = want;
+            // 全屏时主窗口保持普通实底（不透明），退出全屏后再恢复玻璃。
+            let applied = crate::glass::apply(
+                crate::wndhook::hwnd(),
+                want && !self.fullscreen,
+                ThemeMode::parse(&self.settings.theme_str).resolve() == ThemeMode::Light,
+            );
+            crate::log_line(&format!("[glass] toggle want={} effective={} applied={}", on, want, applied));
+        }
+        let pref = self.theme_pref();
+        self.theme = Theme::of_glass(pref, self.glass_theme_on());
+        self.theme.apply(ctx);
+        ctx.request_repaint();
+    }
+
+    /// 当前是否应使用半透明玻璃主题（玻璃开启且不在全屏）。
+    fn glass_theme_on(&self) -> bool {
+        self.glass_on && !self.fullscreen
+    }
+
+    /// 每帧跟踪普通窗口尺寸（排除全屏 / 最大化 / 最小化），稳定 700ms 后写盘一次；
+    /// 退出时 `on_exit` 还会兜底保存一次。拖动 / 缩放模态循环期间不写盘。
+    fn window_size_tick(&mut self, ctx: &egui::Context, size_changed: bool) {
+        const MIN_W: f32 = 560.0;
+        const MIN_H: f32 = 420.0;
+        let sz = ctx.screen_rect().size();
+        if sz.x < MIN_W - 0.5 || sz.y < MIN_H - 0.5 {
+            return;
+        }
+        let is_normal = !self.fullscreen
+            && !crate::wndhook::is_zoomed()
+            && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if !is_normal {
+            self.win_size_dirty_at = None;
+            return;
+        }
+        let differs = (sz.x - self.win_saved_size[0]).abs() > 0.5
+            || (sz.y - self.win_saved_size[1]).abs() > 0.5;
+        if !differs {
+            self.win_size_dirty_at = None;
+            return;
+        }
+        let now = Instant::now();
+        // 拖动 / 实时缩放中尺寸每帧都变：只刷新去抖时刻，不写盘。
+        if size_changed || self.win_size_dirty_at.is_none() {
+            self.win_size_dirty_at = Some(now);
+            ctx.request_repaint_after(std::time::Duration::from_millis(760));
+            return;
+        }
+        let elapsed_ms = self.win_size_dirty_at.map(|t| now.saturating_duration_since(t).as_millis()).unwrap_or(0);
+        if elapsed_ms >= 700 && !crate::wndhook::in_size_move() {
+            let w = sz.x.round();
+            let h = sz.y.round();
+            self.settings.window_w = w;
+            self.settings.window_h = h;
+            let _ = self.settings.save();
+            self.win_saved_size = [w, h];
+            self.win_size_dirty_at = None;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    /// 退出兜底：把当前普通窗口尺寸写入 settings（全屏 / 最大化时不覆盖已保存的普通尺寸）。
+    fn save_window_size_on_exit(&mut self) {
+        if self.fullscreen || crate::wndhook::is_zoomed() {
+            return;
+        }
+        let sz = &self.win_size;
+        if sz[0] < 560.0 || sz[1] < 420.0 {
+            return;
+        }
+        let w = sz[0].round();
+        let h = sz[1].round();
+        if (w - self.win_saved_size[0]).abs() <= 0.5 && (h - self.win_saved_size[1]).abs() <= 0.5 {
+            return;
+        }
+        // 重新读一次配置再写尺寸，避免覆盖退出前刚改过的其它设置。
+        let mut s = Settings::load();
+        s.window_w = w;
+        s.window_h = h;
+        let _ = s.save();
     }
 
     /// 按「显示点数 × 缩放」挑最接近的一档图标贴图。
@@ -1616,7 +1757,7 @@ impl App {
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(theme.bar)
+                    .fill(theme.overlay())
                     .stroke(Stroke::new(1.0, theme.border))
                     .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(10.0, 7.0))
@@ -1861,7 +2002,7 @@ impl App {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(theme.bar)
+                    .fill(theme.overlay())
                     .stroke(Stroke::new(1.0, theme.border))
                     .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(18.0, 14.0))
@@ -2047,7 +2188,7 @@ impl App {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(theme.bar)
+                    .fill(theme.overlay())
                     .stroke(Stroke::new(1.0, theme.border))
                     .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(18.0, 14.0))
@@ -2381,6 +2522,17 @@ impl App {
             return;
         }
         self.fullscreen = on;
+        let pref = self.theme_pref();
+        if self.glass_on {
+            // 全屏时关闭系统玻璃并使用不透明主题；退出全屏后恢复。
+            let _ = crate::glass::apply(
+                crate::wndhook::hwnd(),
+                !on,
+                pref.resolve() == ThemeMode::Light,
+            );
+            self.theme = Theme::of_glass(pref, self.glass_theme_on());
+            self.theme.apply(ctx);
+        }
         if on {
             self.close_transient_popups();
             self.error = Some(("已进入全屏 · 按 Esc 退出".into(), Instant::now()));
@@ -3309,7 +3461,7 @@ impl App {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(theme.bg)
+                    .fill(theme.modal())
                     .stroke(Stroke::new(1.0, theme.border))
                     .rounding(Rounding::same(R_SURF))
                     .shadow(surface_shadow(&theme))
@@ -3514,8 +3666,13 @@ impl App {
             self.settings.theme_str = theme_str;
             self.settings.first_run_done = true;
             let _ = self.settings.save();
+            self.glass_on = false;
+            self.win_saved_size = [0.0, 0.0];
+            self.win_size_dirty_at = None;
+            let _ = crate::glass::apply(crate::wndhook::hwnd(), false, false);
             self.theme = Theme::of(ThemeMode::parse(&self.settings.theme_str));
             self.theme.apply(ctx);
+            ctx.request_repaint();
         }
         // 弹窗只由自身的关闭 / 完成按钮关闭，点遮罩或按 Esc 都不关闭
         if close {
@@ -3550,6 +3707,7 @@ impl App {
                 "打开时自动适应窗口",
                 "打开图片后缩放到完整显示在画布内（不放大超过 100%）；关闭后以 100% 打开",
                 &mut fit,
+                true,
             ) {
                 self.settings.fit_on_open = fit;
                 let _ = self.settings.save();
@@ -3605,6 +3763,36 @@ impl App {
         if pick != cur {
             self.set_theme_pref(ui.ctx(), pick);
         }
+        // 窗口背景：玻璃效果（系统亚克力 / 模糊）
+        set_section_label(ui, &theme, "窗口背景");
+        let mut want_glass = self.glass_on && self.settings.glass;
+        let mut glass_clicked = false;
+        let glass_possible = self.glass_possible;
+        set_card(ui, &theme, |ui| {
+            let sub = if glass_possible {
+                "主窗口背景使用系统玻璃（亚克力 / 模糊）效果，面板与空白区域透出背景模糊；图片内容不受影响"
+            } else {
+                self.glass_note.unwrap_or("当前环境不支持玻璃效果")
+            };
+            let mut v = want_glass;
+            if set_toggle_row(ui, &theme, "玻璃效果", sub, &mut v, glass_possible) {
+                want_glass = v;
+                glass_clicked = true;
+            }
+        });
+        if glass_possible {
+            set_hint(
+                ui,
+                &theme,
+                "开启后立即生效并自动保存：Windows 11 使用亚克力，Windows 10 使用窗口模糊，全屏与最大化同样生效。",
+            );
+        } else {
+            set_hint(ui, &theme, "当前环境不支持玻璃效果（需 Windows 10 1809 及以上、桌面合成开启且后端支持透明合成）。");
+        }
+        ui.add_space(6.0);
+        if glass_clicked {
+            self.set_glass(ui.ctx(), want_glass);
+        }
         set_section_label(
             ui,
             &theme,
@@ -3646,7 +3834,7 @@ impl App {
                     }
                     let mut on = self.settings.plugin_on(&p.manifest.id, p.manifest.enabled_by_default);
                     let sub = format!("v{} · {}", p.manifest.version, p.manifest.kind);
-                    if set_toggle_row(ui, &theme, &p.manifest.name, &sub, &mut on) {
+                    if set_toggle_row(ui, &theme, &p.manifest.name, &sub, &mut on, true) {
                         changes.push((p.manifest.id.clone(), on));
                     }
                 }
@@ -3856,7 +4044,7 @@ impl App {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(theme.bar)
+                    .fill(theme.overlay())
                     .stroke(Stroke::new(1.0, theme.border))
                     .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(18.0, 16.0))
@@ -4224,7 +4412,7 @@ impl App {
             .order(egui::Order::Tooltip)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(theme.bar)
+                    .fill(theme.overlay())
                     .stroke(Stroke::new(1.0, theme.border))
                     .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(14.0, 9.0))
@@ -4428,7 +4616,7 @@ impl App {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(theme.bar)
+                    .fill(theme.overlay())
                     .stroke(Stroke::new(1.0, theme.border))
                     .rounding(Rounding::same(R_SURF))
                     .inner_margin(egui::Margin::symmetric(18.0, 14.0))
@@ -4960,13 +5148,19 @@ impl App {
                         0 => {}
                         1 => {
                             self.settings.theme_str = "light".into();
-                            self.theme = Theme::of(ThemeMode::Light);
+                            self.theme = Theme::of_glass(ThemeMode::Light, self.glass_theme_on());
                             self.theme.apply(ctx);
+                            if self.glass_theme_on() {
+                                let _ = crate::glass::apply(crate::wndhook::hwnd(), true, true);
+                            }
                         }
                         2 => {
                             self.settings.theme_str = "dark".into();
-                            self.theme = Theme::of(ThemeMode::Dark);
+                            self.theme = Theme::of_glass(ThemeMode::Dark, self.glass_theme_on());
                             self.theme.apply(ctx);
+                            if self.glass_theme_on() {
+                                let _ = crate::glass::apply(crate::wndhook::hwnd(), true, false);
+                            }
                             self.show_thumbs = true;
                             self.start_thumbs(ctx);
                         }
@@ -5136,10 +5330,13 @@ impl eframe::App for App {
         }
         // 跟踪窗口尺寸变化：记录「正在缩放」时刻，供瓦片请求节流使用
         let wsz = ctx.screen_rect().size();
-        if (wsz.x - self.win_size[0]).abs() > 0.5 || (wsz.y - self.win_size[1]).abs() > 0.5 {
+        let win_size_changed =
+            (wsz.x - self.win_size[0]).abs() > 0.5 || (wsz.y - self.win_size[1]).abs() > 0.5;
+        if win_size_changed {
             self.win_size = [wsz.x, wsz.y];
             self.resize_t = Some(Instant::now());
         }
+        self.window_size_tick(ctx, win_size_changed);
         if self.frame_no == 1 {
             crate::memprobe::stage("第 1 帧 update");
         } else if self.frame_no == 2 {
@@ -5201,8 +5398,19 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.glass_on && self.theme.glass {
+            // 玻璃生效：最底层用半透明基调色（预乘 alpha），透出 DWM 模糊背景；
+            // 各面板 / 画布再用半透明主题色叠加，保证文字对比度。
+            let c = self.theme.glass_base;
+            let a = c.a() as f32 / 255.0;
+            return [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, a];
+        }
         let c = self.theme.bg;
         [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
+    }
+
+    fn on_exit(&mut self) {
+        self.save_window_size_on_exit();
     }
 }
 
@@ -5701,11 +5909,21 @@ fn draw_switch(p: &egui::Painter, theme: &Theme, r: Rect, on: bool, hot: bool) {
 }
 
 /// 设置页开关行：左侧标题 + 说明，右侧 40×22 开关，整行可点。
-fn set_toggle_row(ui: &mut egui::Ui, theme: &Theme, title: &str, sub: &str, on: &mut bool) -> bool {
+fn set_toggle_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    title: &str,
+    sub: &str,
+    on: &mut bool,
+    enabled: bool,
+) -> bool {
     let w = ui.available_width();
     let h = if sub.is_empty() { 40.0 } else { 50.0 };
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    if resp.hovered() {
+    let (r, resp) = ui.allocate_exact_size(
+        Vec2::new(w, h),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let ty = if sub.is_empty() { r.center().y } else { r.center().y - 9.0 };
@@ -5714,7 +5932,7 @@ fn set_toggle_row(ui: &mut egui::Ui, theme: &Theme, title: &str, sub: &str, on: 
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(13.0),
-        theme.text,
+        if enabled { theme.text } else { theme.text_dim },
     );
     if !sub.is_empty() {
         ui.painter().with_clip_rect(Rect::from_min_max(r.min, Pos2::new(r.right() - 52.0, r.max.y))).text(
@@ -5726,8 +5944,8 @@ fn set_toggle_row(ui: &mut egui::Ui, theme: &Theme, title: &str, sub: &str, on: 
         );
     }
     let sw = Rect::from_min_size(Pos2::new(r.right() - 42.0, r.center().y - 11.0), Vec2::new(40.0, 22.0));
-    draw_switch(ui.painter(), theme, sw, *on, resp.hovered());
-    if resp.clicked() {
+    draw_switch(ui.painter(), theme, sw, if enabled { *on } else { false }, enabled && resp.hovered());
+    if enabled && resp.clicked() {
         *on = !*on;
         true
     } else {

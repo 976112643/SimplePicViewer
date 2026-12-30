@@ -15,7 +15,9 @@
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
 
+const WM_NCCALCSIZE: u32 = 0x0083;
 const WM_NCHITTEST: u32 = 0x0084;
+const WM_NCPAINT: u32 = 0x0085;
 const WM_NCLBUTTONDOWN: u32 = 0x00A1;
 const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
 const WM_SYSCOMMAND: u32 = 0x0112;
@@ -31,6 +33,10 @@ const SC_SIZE: usize = 0xF000;
 const SC_MAXIMIZE: usize = 0xF030;
 const SC_RESTORE: usize = 0xF120;
 const GWLP_WNDPROC: i32 = -4;
+const GWL_STYLE: i32 = -16;
+const WS_CAPTION: u32 = 0x00C0_0000;
+const WS_THICKFRAME: u32 = 0x0004_0000;
+const SPI_GETWORKAREA: u32 = 0x0030;
 const SM_CXDOUBLECLK: i32 = 36;
 const SM_CYDOUBLECLK: i32 = 37;
 
@@ -53,12 +59,27 @@ struct Point {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Rect {
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+/// `WM_NCCALCSIZE`（wParam=TRUE）时的参数：`NCCALCSIZE_PARAMS`。
+#[repr(C)]
+struct NcCalcSizeParams {
+    rgrc: [Rect; 3],
+    lppos: *mut core::ffi::c_void,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: Rect,
+    rc_work: Rect,
+    dw_flags: u32,
 }
 
 #[link(name = "user32")]
@@ -73,6 +94,19 @@ unsafe extern "system" {
     fn GetSystemMetrics(index: i32) -> i32;
     fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetMessageTime() -> i32;
+    fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+    fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+    fn MonitorFromRect(rect: *const Rect, flags: u32) -> isize;
+    fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, pv: *mut Rect, win_ini: u32) -> i32;
+    fn GetDpiForSystem() -> u32;
+    fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
+    fn GetWindowDC(hwnd: isize) -> isize;
+    fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+    fn FillRect(hdc: isize, rect: *const Rect, brush: isize) -> i32;
+    fn CreateSolidBrush(color: u32) -> isize;
+    fn DeleteObject(obj: isize) -> i32;
+    fn RedrawWindow(hwnd: isize, rect: *const core::ffi::c_void, rgn: isize, flags: u32) -> i32;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -200,6 +234,83 @@ static DRAG_RIGHT_PX: AtomicI32 = AtomicI32::new(0);
 static EDGE_PX: AtomicI32 = AtomicI32::new(6);
 /// 全屏时关闭标题栏拖动与边缘缩放
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// 是否处于系统移动/缩放模态循环（`WM_ENTERSIZEMOVE` .. `WM_EXITSIZEMOVE`）
+static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
+/// 窗口顶部 / 底部 1px 非客户区（用于让 DWM 绘制系统阴影）的填充色（COLORREF 0x00BBGGRR），
+/// 跟随主题背景色，避免深色主题下露出系统默认浅色描边。
+static FRAME_COLOR: AtomicI32 = AtomicI32::new(0x0021_1D1B);
+
+/// 主题切换时更新 1px 非客户区描边色（r, g, b）。
+pub fn set_frame_color(r: u8, g: u8, b: u8) {
+    let c = ((b as i32) << 16) | ((g as i32) << 8) | (r as i32);
+    FRAME_COLOR.store(c, Ordering::Relaxed);
+    let h = HWND.load(Ordering::Relaxed);
+    if h != 0 {
+        // RDW_FRAME(0x20) | RDW_INVALIDATE(0x01)
+        unsafe {
+            let _ = RedrawWindow(h, std::ptr::null(), 0, 0x21);
+        }
+    }
+}
+
+fn paint_frame(hwnd: isize) {
+    let mut wrc = Rect::default();
+    if unsafe { GetWindowRect(hwnd, &mut wrc) } == 0 {
+        return;
+    }
+    let w = wrc.right - wrc.left;
+    let h = wrc.bottom - wrc.top;
+    if w <= 0 || h <= 2 {
+        return;
+    }
+    let hdc = unsafe { GetWindowDC(hwnd) };
+    if hdc == 0 {
+        return;
+    }
+    let brush = unsafe { CreateSolidBrush(FRAME_COLOR.load(Ordering::Relaxed) as u32) };
+    let brush = unsafe { CreateSolidBrush(FRAME_COLOR.load(Ordering::Relaxed) as u32) };
+    if brush != 0 {
+        // 只填充顶部 1px 非客户区（底部 1px 在窗口外，不画，避免覆盖客户区内容）。
+        let top = Rect { left: 0, top: 0, right: w, bottom: 1 };
+        unsafe {
+            FillRect(hdc, &top as *const Rect, brush);
+            DeleteObject(brush);
+        }
+    }
+    unsafe {
+        ReleaseDC(hwnd, hdc);
+    }
+}
+
+/// 是否正在拖动 / 缩放窗口（系统模态循环中）。
+pub fn in_size_move() -> bool {
+    IN_SIZE_MOVE.load(Ordering::Relaxed)
+}
+
+/// 主显示器工作区（物理像素，left, top, right, bottom）。
+pub fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
+    let mut rc = Rect::default();
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc, 0) };
+    if ok != 0 && rc.right > rc.left && rc.bottom > rc.top {
+        Some((rc.left, rc.top, rc.right, rc.bottom))
+    } else {
+        None
+    }
+}
+
+/// 系统 DPI（主显示器，96 = 100%）。
+pub fn system_dpi() -> u32 {
+    let dpi = unsafe { GetDpiForSystem() };
+    if dpi == 0 { 96 } else { dpi }
+}
+
+/// 在查询屏幕尺寸前先开启 Per-Monitor V2 DPI 感知（与 winit 内部设置一致；重复调用安全）。
+pub fn enable_dpi_awareness() {
+    unsafe {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        let _ = SetProcessDpiAwarenessContext(-4);
+    }
+}
 
 /// 主窗口句柄（0 = 未安装）。
 pub fn hwnd() -> isize {
@@ -341,6 +452,51 @@ unsafe extern "system" fn subclass_proc(
             }
             _ => {}
         }
+    }
+    // 原生窗口阴影：无边框窗口（保留 WS_CAPTION | WS_THICKFRAME 样式，仅把客户区扩展到整窗）
+    // 需要给 DWM 留出至少 1px 非客户区，DWM 才会绘制系统阴影。做法与 winit 的
+    // `with_undecorated_shadow` 一致：在 WM_NCCALCSIZE 里把客户区上下各收 1px；
+    // 最大化时客户区对齐显示器工作区（不留边、无阴影）；全屏时样式里已没有
+    // WS_CAPTION / WS_THICKFRAME，继续交给 winit / 系统处理（无阴影）。
+    if msg == WM_NCCALCSIZE && wparam != 0 && hwnd == HWND.load(Ordering::Relaxed) {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_CAPTION != 0 && style & WS_THICKFRAME != 0 {
+            let params = unsafe { &mut *(lparam as *mut NcCalcSizeParams) };
+            if unsafe { IsZoomed(hwnd) } != 0 {
+                // 最大化：客户区对齐显示器工作区，铺满可用桌面、不留边、无阴影。
+                let mon = unsafe { MonitorFromRect(&params.rgrc[0], 0) };
+                if mon != 0 {
+                    let mut info = MonitorInfo {
+                        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                        rc_monitor: Rect::default(),
+                        rc_work: Rect::default(),
+                        dw_flags: 0,
+                    };
+                    if unsafe { GetMonitorInfoW(mon, &mut info) } != 0 {
+                        params.rgrc[0] = info.rc_work;
+                    }
+                }
+            } else {
+                // 普通状态：客户区整体下移 1px 并同长下延，顶部留出 1px 非客户区让 DWM 绘制系统阴影
+            // （与 winit 无边框阴影做法一致）；底部多出的 1px 在窗口外，不影响可见内容。
+                params.rgrc[0].top += 1;
+                params.rgrc[0].bottom += 1;
+            }
+            return 0;
+        }
+    }
+    if msg == WM_NCPAINT && hwnd == HWND.load(Ordering::Relaxed) {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_CAPTION != 0 && style & WS_THICKFRAME != 0 && unsafe { IsZoomed(hwnd) } == 0 {
+            // 顶部 1px 非客户区改用主题色自绘，避免系统默认浅色描边。
+            paint_frame(hwnd);
+            return 0;
+        }
+    }
+    if msg == WM_ENTERSIZEMOVE {
+        IN_SIZE_MOVE.store(true, Ordering::Relaxed);
+    } else if msg == WM_EXITSIZEMOVE {
+        IN_SIZE_MOVE.store(false, Ordering::Relaxed);
     }
     if msg == WM_NCHITTEST
         && ENABLED.load(Ordering::Relaxed)

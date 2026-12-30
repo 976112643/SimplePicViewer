@@ -111,6 +111,10 @@ pub struct Theme {
     pub knob: Color32,
     /// 弱强调底（导航选中项、开关关闭态的高亮）
     pub accent_soft: Color32,
+    /// 是否处于玻璃（系统亚克力 / 模糊）模式：面板与画布使用半透明底色
+    pub glass: bool,
+    /// 玻璃模式下窗口最底层的半透明基调色（`clear_color` 用；非玻璃模式不使用）
+    pub glass_base: Color32,
 }
 
 impl Theme {
@@ -148,6 +152,8 @@ impl Theme {
             card_border: Color32::from_rgb(0x34, 0x38, 0x40),
             knob: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             accent_soft: Color32::from_rgb(0x27, 0x38, 0x52),
+            glass: false,
+            glass_base: Color32::from_rgb(0x1B, 0x1D, 0x21),
         }
     }
 
@@ -184,13 +190,56 @@ impl Theme {
             card_border: Color32::from_rgb(0xE1, 0xE5, 0xEA),
             knob: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             accent_soft: Color32::from_rgb(0xE3, 0xEF, 0xFF),
+            glass: false,
+            glass_base: Color32::from_rgb(0xF6, 0xF7, 0xF9),
         }
     }
 
     pub fn of(mode: ThemeMode) -> Self {
-        match mode.resolve() {
+        Self::of_glass(mode, false)
+    }
+
+    /// 按主题与玻璃开关生成主题。玻璃模式下底色 / 画布 / 面板 / 卡片改为半透明，
+    /// 让 DWM 模糊背景透出来，同时保持文字与控件对比度（最坏情况：背后是纯白 / 纯黑）。
+    pub fn of_glass(mode: ThemeMode, glass: bool) -> Self {
+        let mut t = match mode.resolve() {
             ThemeMode::Light => Self::light(),
             _ => Self::dark(),
+        };
+        if glass {
+            t.enable_glass();
+        }
+        t
+    }
+
+    fn enable_glass(&mut self) {
+        self.glass = true;
+        if self.is_light() {
+            // 浅色玻璃：基底为浅灰白半透明；叠加后最坏（背后纯黑）仍保持浅底深字。
+            self.glass_base = Color32::from_rgba_unmultiplied(0xF4, 0xF6, 0xF9, 150);
+            self.bg = Color32::from_rgba_unmultiplied(0xF8, 0xF9, 0xFB, 80);
+            self.bar = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 92);
+            self.canvas = Color32::from_rgba_unmultiplied(0xE9, 0xEB, 0xEE, 50);
+            self.card = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 150);
+            self.card_border = Color32::from_rgba_unmultiplied(0xC8, 0xCE, 0xD6, 170);
+            self.border = Color32::from_rgba_unmultiplied(0xC4, 0xCA, 0xD2, 150);
+            self.hover = Color32::from_rgba_unmultiplied(0xE6, 0xEA, 0xEF, 170);
+            self.control = Color32::from_rgba_unmultiplied(0xC4, 0xC9, 0xD1, 210);
+            self.text_dim = Color32::from_rgb(0x4C, 0x53, 0x5C);
+            self.accent_soft = Color32::from_rgba_unmultiplied(0xD5, 0xE6, 0xFC, 190);
+        } else {
+            // 深色玻璃：深色半透明基底 + 面板叠色，背后纯白时仍为深灰底浅字。
+            self.glass_base = Color32::from_rgba_unmultiplied(0x15, 0x17, 0x1B, 150);
+            self.bg = Color32::from_rgba_unmultiplied(0x1E, 0x21, 0x26, 86);
+            self.bar = Color32::from_rgba_unmultiplied(0x25, 0x28, 0x2D, 92);
+            self.canvas = Color32::from_rgba_unmultiplied(0x14, 0x16, 0x19, 58);
+            self.card = Color32::from_rgba_unmultiplied(0x25, 0x28, 0x2D, 120);
+            self.card_border = Color32::from_rgba_unmultiplied(0x4A, 0x4E, 0x56, 150);
+            self.border = Color32::from_rgba_unmultiplied(0x4A, 0x4E, 0x56, 150);
+            self.hover = Color32::from_rgba_unmultiplied(0x38, 0x3C, 0x43, 150);
+            self.control = Color32::from_rgba_unmultiplied(0x38, 0x3C, 0x43, 205);
+            self.text_dim = Color32::from_rgb(0xC2, 0xC8, 0xD0);
+            self.accent_soft = Color32::from_rgba_unmultiplied(0x2B, 0x44, 0x66, 180);
         }
     }
 
@@ -198,11 +247,49 @@ impl Theme {
         self.mode == ThemeMode::Light
     }
 
+    /// 浮动表面（菜单 / 弹窗 / 工具条 / 画廊）底色：非玻璃用 `bar`；玻璃模式下用近乎不透明的
+    /// 对应色，避免背后窗口内容透出干扰文字可读性。
+    pub fn overlay(&self) -> Color32 {
+        if self.glass {
+            if self.is_light() {
+                Color32::from_rgba_unmultiplied(0xFC, 0xFC, 0xFD, 238)
+            } else {
+                Color32::from_rgba_unmultiplied(0x25, 0x28, 0x2D, 240)
+            }
+        } else {
+            self.bar
+        }
+    }
+
+    /// 设置弹窗底色：非玻璃用 `bg`；玻璃模式下用近乎不透明的对应色。
+    pub fn modal(&self) -> Color32 {
+        if self.glass {
+            if self.is_light() {
+                Color32::from_rgba_unmultiplied(0xF7, 0xF8, 0xFA, 242)
+            } else {
+                Color32::from_rgba_unmultiplied(0x1B, 0x1D, 0x21, 242)
+            }
+        } else {
+            self.bg
+        }
+    }
+
     /// 应用到 egui 全局样式。
     pub fn apply(&self, ctx: &eframe::egui::Context) {
+        // 同步窗口上下 1px 非客户区描边色（见 wndhook::set_frame_color），与背景保持一致。
+        let (fr, fg, fb) = if self.glass {
+            if self.is_light() {
+                (0xF6, 0xF7, 0xF9)
+            } else {
+                (0x1B, 0x1D, 0x21)
+            }
+        } else {
+            (self.bg.r(), self.bg.g(), self.bg.b())
+        };
+        crate::wndhook::set_frame_color(fr, fg, fb);
         let mut v = if self.is_light() { Visuals::light() } else { Visuals::dark() };
         v.panel_fill = self.bg;
-        v.window_fill = self.bg;
+        v.window_fill = self.overlay();
         v.extreme_bg_color = self.canvas;
         v.faint_bg_color = self.hover;
         v.code_bg_color = self.hover;
