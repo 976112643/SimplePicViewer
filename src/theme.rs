@@ -215,8 +215,9 @@ impl Theme {
     fn enable_glass(&mut self) {
         self.glass = true;
         if self.is_light() {
-            // 浅色玻璃：窗口基底用半透明浅灰白（主画布不再叠 canvas 底色，避免预乘 RGB
-            // 叠加后饱和成纯白、把系统模糊完全盖住）；其它控件维持小比例如实底，保证可读。
+            // 浅色玻璃：窗口基底用半透明浅灰白（主画布不再叠 canvas 底色，避免叠加后把
+            // 系统模糊盖住）；基底在 clear 阶段按 sRGB 码值预乘，透出程度接近轻度磨砂玻璃。
+            // 背景可能很暗，次要文字加深以保持对比度。
             self.glass_base = Color32::from_rgba_unmultiplied(0xF4, 0xF6, 0xF9, 150);
             self.bg = Color32::from_rgba_unmultiplied(0xF8, 0xF9, 0xFB, 80);
             self.bar = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 92);
@@ -226,7 +227,7 @@ impl Theme {
             self.border = Color32::from_rgba_unmultiplied(0xC4, 0xCA, 0xD2, 150);
             self.hover = Color32::from_rgba_unmultiplied(0xE6, 0xEA, 0xEF, 170);
             self.control = Color32::from_rgba_unmultiplied(0xC4, 0xC9, 0xD1, 210);
-            self.text_dim = Color32::from_rgb(0x3F, 0x46, 0x4F);
+            self.text_dim = Color32::from_rgb(0x25, 0x2B, 0x32);
             self.accent_soft = Color32::from_rgba_unmultiplied(0xD5, 0xE6, 0xFC, 190);
         } else {
             // 深色玻璃：深色半透明基底 + 单层画布叠色（总不透明度约 0.73），背后纯白时

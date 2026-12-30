@@ -5401,11 +5401,12 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         if self.glass_on && self.theme.glass {
             // 玻璃生效：最底层用半透明基调色，透出 DWM 模糊背景；各面板 / 画布再用半透明
-            // 主题色叠加，保证文字对比度。Color32 内部已按预乘 alpha 存储，这里直接取字节
-            // 就是表面需要的预乘 gamma 值，切勿再乘一次 alpha。
-            let c = self.theme.glass_base;
-            let a = c.a() as f32 / 255.0;
-            return [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, a];
+            // 主题色叠加，保证文字对比度。
+            // 注意：透明表面交给 DWM 时按 sRGB 码值做预乘混合，这里必须用「未预乘颜色 × alpha」。
+            // 不能直接用 Color32 内部的线性预乘 gamma 字节：浅色基底会被抬得过高，叠加后过曝发白。
+            let [sr, sg, sb, sa] = self.theme.glass_base.to_srgba_unmultiplied();
+            let a = sa as f32 / 255.0;
+            return [sr as f32 * a / 255.0, sg as f32 * a / 255.0, sb as f32 * a / 255.0, a];
         }
         let c = self.theme.bg;
         [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
