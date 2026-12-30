@@ -215,7 +215,8 @@ impl Theme {
     fn enable_glass(&mut self) {
         self.glass = true;
         if self.is_light() {
-            // 浅色玻璃：基底为浅灰白半透明；叠加后最坏（背后纯黑）仍保持浅底深字。
+            // 浅色玻璃：窗口基底用半透明浅灰白（主画布不再叠 canvas 底色，避免预乘 RGB
+            // 叠加后饱和成纯白、把系统模糊完全盖住）；其它控件维持小比例如实底，保证可读。
             self.glass_base = Color32::from_rgba_unmultiplied(0xF4, 0xF6, 0xF9, 150);
             self.bg = Color32::from_rgba_unmultiplied(0xF8, 0xF9, 0xFB, 80);
             self.bar = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 92);
@@ -225,26 +226,47 @@ impl Theme {
             self.border = Color32::from_rgba_unmultiplied(0xC4, 0xCA, 0xD2, 150);
             self.hover = Color32::from_rgba_unmultiplied(0xE6, 0xEA, 0xEF, 170);
             self.control = Color32::from_rgba_unmultiplied(0xC4, 0xC9, 0xD1, 210);
-            self.text_dim = Color32::from_rgb(0x4C, 0x53, 0x5C);
+            self.text_dim = Color32::from_rgb(0x3F, 0x46, 0x4F);
             self.accent_soft = Color32::from_rgba_unmultiplied(0xD5, 0xE6, 0xFC, 190);
         } else {
-            // 深色玻璃：深色半透明基底 + 面板叠色，背后纯白时仍为深灰底浅字。
+            // 深色玻璃：深色半透明基底 + 单层画布叠色（总不透明度约 0.73），背后纯白时
+            // 仍为深灰底浅字，同时保留约 1/4 以上的背景模糊透出。
             self.glass_base = Color32::from_rgba_unmultiplied(0x15, 0x17, 0x1B, 150);
             self.bg = Color32::from_rgba_unmultiplied(0x1E, 0x21, 0x26, 86);
             self.bar = Color32::from_rgba_unmultiplied(0x25, 0x28, 0x2D, 92);
-            self.canvas = Color32::from_rgba_unmultiplied(0x14, 0x16, 0x19, 58);
+            self.canvas = Color32::from_rgba_unmultiplied(0x14, 0x16, 0x19, 90);
             self.card = Color32::from_rgba_unmultiplied(0x25, 0x28, 0x2D, 120);
             self.card_border = Color32::from_rgba_unmultiplied(0x4A, 0x4E, 0x56, 150);
             self.border = Color32::from_rgba_unmultiplied(0x4A, 0x4E, 0x56, 150);
             self.hover = Color32::from_rgba_unmultiplied(0x38, 0x3C, 0x43, 150);
             self.control = Color32::from_rgba_unmultiplied(0x38, 0x3C, 0x43, 205);
-            self.text_dim = Color32::from_rgb(0xC2, 0xC8, 0xD0);
+            self.text_dim = Color32::from_rgb(0xD0, 0xD5, 0xDC);
             self.accent_soft = Color32::from_rgba_unmultiplied(0x2B, 0x44, 0x66, 180);
         }
     }
 
     pub fn is_light(&self) -> bool {
         self.mode == ThemeMode::Light
+    }
+
+    /// 主画布（图片区空白底）的填充色。浅色玻璃下不再叠画布底色：`glass_base` 单独
+    /// 已经是浅灰白半透明，再叠浅色会把预乘 RGB 推到饱和白，完全遮住系统模糊。
+    pub fn canvas_fill(&self) -> Color32 {
+        if self.glass && self.is_light() {
+            Color32::TRANSPARENT
+        } else {
+            self.canvas
+        }
+    }
+
+    /// 标题栏底色。浅色玻璃下避免用浅色叠层（同样会饱和成白）；改用极淡黑色叠层，
+    /// 既保留轻微层次又让背景模糊和文字对比度保持正常。
+    pub fn titlebar_fill(&self) -> Color32 {
+        if self.glass && self.is_light() {
+            Color32::from_black_alpha(10)
+        } else {
+            self.bg
+        }
     }
 
     /// 浮动表面（菜单 / 弹窗 / 工具条 / 画廊）底色：非玻璃用 `bar`；玻璃模式下用近乎不透明的
@@ -276,17 +298,6 @@ impl Theme {
 
     /// 应用到 egui 全局样式。
     pub fn apply(&self, ctx: &eframe::egui::Context) {
-        // 同步窗口上下 1px 非客户区描边色（见 wndhook::set_frame_color），与背景保持一致。
-        let (fr, fg, fb) = if self.glass {
-            if self.is_light() {
-                (0xF6, 0xF7, 0xF9)
-            } else {
-                (0x1B, 0x1D, 0x21)
-            }
-        } else {
-            (self.bg.r(), self.bg.g(), self.bg.b())
-        };
-        crate::wndhook::set_frame_color(fr, fg, fb);
         let mut v = if self.is_light() { Visuals::light() } else { Visuals::dark() };
         v.panel_fill = self.bg;
         v.window_fill = self.overlay();

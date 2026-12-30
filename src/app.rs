@@ -2421,7 +2421,7 @@ impl App {
         let mut open_settings = false;
         egui::TopBottomPanel::top("titlebar")
             .exact_height(TITLE_H)
-            .frame(egui::Frame::none().fill(theme.bg).inner_margin(egui::Margin::symmetric(8.0, 0.0)))
+            .frame(egui::Frame::none().fill(theme.titlebar_fill()).inner_margin(egui::Margin::symmetric(8.0, 0.0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -2562,7 +2562,8 @@ impl App {
         let theme = self.theme;
         let pool_arc = self.pool.clone();
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(theme.canvas))
+            // 玻璃模式下底框保持透明，画布底色只在下方统一画一遍，避免半透明叠两层。
+            .frame(egui::Frame::none().fill(if theme.glass { Color32::TRANSPARENT } else { theme.canvas }))
             .show(ctx, |ui| {
                 let prev_canvas_size = self.canvas.size();
                 let rect = ui.available_rect_before_wrap();
@@ -2721,7 +2722,7 @@ impl App {
                     }
                 }
 
-                ui.painter().rect_filled(rect, Rounding::ZERO, theme.canvas);
+                ui.painter().rect_filled(rect, Rounding::ZERO, theme.canvas_fill());
                 self.pump_tiles(ctx);
 
                 if let Some(doc) = self.doc.clone() {
@@ -5399,8 +5400,9 @@ impl eframe::App for App {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         if self.glass_on && self.theme.glass {
-            // 玻璃生效：最底层用半透明基调色（预乘 alpha），透出 DWM 模糊背景；
-            // 各面板 / 画布再用半透明主题色叠加，保证文字对比度。
+            // 玻璃生效：最底层用半透明基调色，透出 DWM 模糊背景；各面板 / 画布再用半透明
+            // 主题色叠加，保证文字对比度。Color32 内部已按预乘 alpha 存储，这里直接取字节
+            // 就是表面需要的预乘 gamma 值，切勿再乘一次 alpha。
             let c = self.theme.glass_base;
             let a = c.a() as f32 / 255.0;
             return [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, a];

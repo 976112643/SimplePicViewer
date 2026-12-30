@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering}
 
 const WM_NCCALCSIZE: u32 = 0x0083;
 const WM_NCHITTEST: u32 = 0x0084;
-const WM_NCPAINT: u32 = 0x0085;
 const WM_NCLBUTTONDOWN: u32 = 0x00A1;
 const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
 const WM_SYSCOMMAND: u32 = 0x0112;
@@ -95,18 +94,11 @@ unsafe extern "system" {
     fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetMessageTime() -> i32;
     fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
-    fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn MonitorFromRect(rect: *const Rect, flags: u32) -> isize;
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
     fn SystemParametersInfoW(action: u32, param: u32, pv: *mut Rect, win_ini: u32) -> i32;
     fn GetDpiForSystem() -> u32;
     fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
-    fn GetWindowDC(hwnd: isize) -> isize;
-    fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
-    fn FillRect(hdc: isize, rect: *const Rect, brush: isize) -> i32;
-    fn CreateSolidBrush(color: u32) -> isize;
-    fn DeleteObject(obj: isize) -> i32;
-    fn RedrawWindow(hwnd: isize, rect: *const core::ffi::c_void, rgn: isize, flags: u32) -> i32;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -236,51 +228,6 @@ static EDGE_PX: AtomicI32 = AtomicI32::new(6);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// 是否处于系统移动/缩放模态循环（`WM_ENTERSIZEMOVE` .. `WM_EXITSIZEMOVE`）
 static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
-/// 窗口顶部 / 底部 1px 非客户区（用于让 DWM 绘制系统阴影）的填充色（COLORREF 0x00BBGGRR），
-/// 跟随主题背景色，避免深色主题下露出系统默认浅色描边。
-static FRAME_COLOR: AtomicI32 = AtomicI32::new(0x0021_1D1B);
-
-/// 主题切换时更新 1px 非客户区描边色（r, g, b）。
-pub fn set_frame_color(r: u8, g: u8, b: u8) {
-    let c = ((b as i32) << 16) | ((g as i32) << 8) | (r as i32);
-    FRAME_COLOR.store(c, Ordering::Relaxed);
-    let h = HWND.load(Ordering::Relaxed);
-    if h != 0 {
-        // RDW_FRAME(0x20) | RDW_INVALIDATE(0x01)
-        unsafe {
-            let _ = RedrawWindow(h, std::ptr::null(), 0, 0x21);
-        }
-    }
-}
-
-fn paint_frame(hwnd: isize) {
-    let mut wrc = Rect::default();
-    if unsafe { GetWindowRect(hwnd, &mut wrc) } == 0 {
-        return;
-    }
-    let w = wrc.right - wrc.left;
-    let h = wrc.bottom - wrc.top;
-    if w <= 0 || h <= 2 {
-        return;
-    }
-    let hdc = unsafe { GetWindowDC(hwnd) };
-    if hdc == 0 {
-        return;
-    }
-    let brush = unsafe { CreateSolidBrush(FRAME_COLOR.load(Ordering::Relaxed) as u32) };
-    let brush = unsafe { CreateSolidBrush(FRAME_COLOR.load(Ordering::Relaxed) as u32) };
-    if brush != 0 {
-        // 只填充顶部 1px 非客户区（底部 1px 在窗口外，不画，避免覆盖客户区内容）。
-        let top = Rect { left: 0, top: 0, right: w, bottom: 1 };
-        unsafe {
-            FillRect(hdc, &top as *const Rect, brush);
-            DeleteObject(brush);
-        }
-    }
-    unsafe {
-        ReleaseDC(hwnd, hdc);
-    }
-}
 
 /// 是否正在拖动 / 缩放窗口（系统模态循环中）。
 pub fn in_size_move() -> bool {
@@ -458,6 +405,8 @@ unsafe extern "system" fn subclass_proc(
     // `with_undecorated_shadow` 一致：在 WM_NCCALCSIZE 里把客户区上下各收 1px；
     // 最大化时客户区对齐显示器工作区（不留边、无阴影）；全屏时样式里已没有
     // WS_CAPTION / WS_THICKFRAME，继续交给 winit / 系统处理（无阴影）。
+    // 注意：不要拦截 WM_NCPAINT 自绘非客户区，否则 DWM 不再绘制系统阴影；
+    // 该消息保持转发给原 WndProc / DefWindowProc 处理。
     if msg == WM_NCCALCSIZE && wparam != 0 && hwnd == HWND.load(Ordering::Relaxed) {
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
         if style & WS_CAPTION != 0 && style & WS_THICKFRAME != 0 {
@@ -478,18 +427,10 @@ unsafe extern "system" fn subclass_proc(
                 }
             } else {
                 // 普通状态：客户区整体下移 1px 并同长下延，顶部留出 1px 非客户区让 DWM 绘制系统阴影
-            // （与 winit 无边框阴影做法一致）；底部多出的 1px 在窗口外，不影响可见内容。
+                // （与 winit 无边框阴影做法一致）；底部多出的 1px 在窗口外，不影响可见内容。
                 params.rgrc[0].top += 1;
                 params.rgrc[0].bottom += 1;
             }
-            return 0;
-        }
-    }
-    if msg == WM_NCPAINT && hwnd == HWND.load(Ordering::Relaxed) {
-        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-        if style & WS_CAPTION != 0 && style & WS_THICKFRAME != 0 && unsafe { IsZoomed(hwnd) } == 0 {
-            // 顶部 1px 非客户区改用主题色自绘，避免系统默认浅色描边。
-            paint_frame(hwnd);
             return 0;
         }
     }
