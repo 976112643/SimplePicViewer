@@ -102,7 +102,9 @@ if (Test-Path -LiteralPath $usagePath) {
 $readmePath = Join-Path $projectRoot 'README.md'
 if (Test-Path -LiteralPath $readmePath) {
     $readme = Read-Text $readmePath
-    $readme = [regex]::Replace($readme, 'version-[0-9A-Za-z.-]+-(?=[0-9A-Fa-f]{6}\?)', ('version-' + $newVersion + '-'))
+    # Shields 静态徽章用 `-` 分隔 label/message/color，版本号自身的 `-` 必须转义为 `--`
+    $badgeVersion = $newVersion -replace '-', '--'
+    $readme = [regex]::Replace($readme, 'version-[0-9A-Za-z.-]+-(?=[0-9A-Fa-f]{6}\?)', ('version-' + $badgeVersion + '-'))
     $readme = [regex]::Replace($readme, 'SimplePicViewer-Setup-[0-9A-Za-z.-]+\.exe', ('SimplePicViewer-Setup-' + $newVersion + '.exe'))
     Write-Text $readmePath $readme
 }

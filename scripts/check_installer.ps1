@@ -146,7 +146,8 @@ if ($verOk) {
     $readmePath = Join-Path $projectRoot 'README.md'
     if (Test-Path -LiteralPath $readmePath) {
         $readmeText = Get-Content -LiteralPath $readmePath -Raw -Encoding UTF8
-        Add-Check ($readmeText -match ('version-' + [regex]::Escape($version) + '-')) 'README 版本徽章与 VERSION 一致'
+        $badgeVersion = $version -replace '-', '--'
+        Add-Check ($readmeText -match ('version-' + [regex]::Escape($badgeVersion) + '-')) 'README 版本徽章与 VERSION 一致'
         Add-Check ($readmeText.Contains("SimplePicViewer-Setup-$version.exe")) 'README 安装包文件名与 VERSION 一致'
     }
     $packDocPath = Join-Path $scriptDir 'README-打包.md'
