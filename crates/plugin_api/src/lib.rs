@@ -21,6 +21,10 @@ pub const KIND_TOOL: u32 = 2;
 /// 入口符号名：`extern "C" fn() -> *const PluginRoot`。
 pub const ENTRY_SYMBOL: &[u8] = b"iv_plugin_entry\0";
 
+/// 可选的尺寸探测符号：`unsafe extern "C" fn(path, path_len, *mut width, *mut height) -> i32`。
+/// 插件导出后，宿主可在解码前拿到宽高做上限/内存预算；未导出时退回解码后检查。
+pub const PROBE_SYMBOL: &[u8] = b"iv_plugin_probe\0";
+
 /// 解码结果码。
 pub const IV_OK: i32 = 0;
 pub const IV_ERR_UNSUPPORTED: i32 = -1;

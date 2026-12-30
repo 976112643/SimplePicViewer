@@ -4,26 +4,79 @@
 //! - 统一输出 BGRA8、行优先、stride = w*4。
 //! - EXIF 方向用自带的迷你 EXIF 解析（JPEG APP1 / TIFF IFD0），不依赖 WIC 元数据 PROPVARIANT。
 
+use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory, IWICPalette,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat128bppRGBAFloat, GUID_WICPixelFormat24bppBGR,
+    GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppBGR,
+    GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppRGBA, GUID_WICPixelFormat64bppRGBA,
+    IWICImagingFactory, IWICPalette, WICBitmapDitherTypeNone,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
-use windows::core::PCWSTR;
+use windows::core::{GUID, PCWSTR};
+
+use crate::mapped::{MappedImage, PixelSource, alloc_zeroed_bytes};
 
 pub struct Decoded {
     pub src_w: u32,
     pub src_h: u32,
     pub orientation: u16,
-    pub pixels: Vec<u8>,
+    pub pixels: PixelSource,
     pub decode_ms: f64,
+    /// 源格式是否可能含 alpha（None = 未知，需要扫描像素确认）。
+    pub has_alpha_hint: Option<bool>,
+}
+
+/// 只读文件头得到的尺寸信息，用于解码前的上限/内存/磁盘预算检查。
+#[derive(Clone, Copy, Debug)]
+pub struct ImageMeta {
+    pub width: u32,
+    pub height: u32,
+    pub orientation: u16,
+    pub has_alpha: Option<bool>,
+    /// 解码结果是否支持写入内存映射文件（WIC 路径支持，插件/自带原生解码暂不支持）。
+    pub mapped_capable: bool,
+}
+
+/// 解码参数。
+#[derive(Clone, Copy, Debug)]
+pub struct DecodeOptions {
+    /// 大图解码到临时映射文件，避免整图常驻堆内存。
+    pub use_mapped: bool,
+    /// 允许的最大像素数（0 或 u64::MAX 表示不限制）。
+    pub max_pixels: u64,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        Self { use_mapped: false, max_pixels: u64::MAX }
+    }
+}
+
+impl DecodeOptions {
+    pub fn limited(max_decode_mp: u32, use_mapped: bool) -> Self {
+        Self {
+            use_mapped,
+            max_pixels: (max_decode_mp as u64).saturating_mul(1_000_000),
+        }
+    }
+
+    fn check_limit(&self, w: u32, h: u32) -> Result<(), String> {
+        if self.max_pixels != u64::MAX
+            && self.max_pixels > 0
+            && (w as u64) * (h as u64) > self.max_pixels
+        {
+            return Err("这张图超过当前解码上限，先不打开（可在设置里调）".into());
+        }
+        Ok(())
+    }
 }
 
 fn com_init() {
@@ -41,8 +94,94 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn alpha_hint_of_guid(g: &GUID) -> Option<bool> {
+    if *g == GUID_WICPixelFormat32bppBGRA
+        || *g == GUID_WICPixelFormat32bppPBGRA
+        || *g == GUID_WICPixelFormat32bppRGBA
+        || *g == GUID_WICPixelFormat64bppRGBA
+        || *g == GUID_WICPixelFormat128bppRGBAFloat
+    {
+        Some(true)
+    } else if *g == GUID_WICPixelFormat24bppBGR
+        || *g == GUID_WICPixelFormat24bppRGB
+        || *g == GUID_WICPixelFormat32bppBGR
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// 只读文件头拿尺寸与 alpha 线索，不分配像素缓冲。
+pub fn probe_wic(path: &Path) -> Result<ImageMeta, String> {
+    com_init();
+    let fac = factory().map_err(|e| format!("WIC 工厂创建失败: {e}"))?;
+    let wpath = wide(path);
+    let decoder = unsafe {
+        fac.CreateDecoderFromFilename(
+            PCWSTR(wpath.as_ptr()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )
+    }
+    .map_err(|e| format!("打不开文件: {e}"))?;
+    let frame = unsafe { decoder.GetFrame(0) }.map_err(|e| format!("取帧失败: {e}"))?;
+    let (mut w, mut h) = (0u32, 0u32);
+    unsafe { frame.GetSize(&mut w, &mut h) }.map_err(|e| format!("取尺寸失败: {e}"))?;
+    if w == 0 || h == 0 {
+        return Err("图像尺寸为 0".into());
+    }
+    let has_alpha = unsafe { frame.GetPixelFormat() }
+        .ok()
+        .and_then(|g| alpha_hint_of_guid(&g));
+    Ok(ImageMeta {
+        width: w,
+        height: h,
+        orientation: exif_orientation(path).unwrap_or(1),
+        has_alpha,
+        mapped_capable: true,
+    })
+}
+
+/// 预算用预探测（不分配像素）：插件提供可选 probe，WIC 走文件头读取。
+pub fn probe_file_with_host(
+    host: &crate::plugins::PluginHost,
+    path: &Path,
+) -> Option<ImageMeta> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if let Some(p) = host.decoder_for_ext(&ext) {
+        if let Some((w, h)) = p.probe_size(path) {
+            return Some(ImageMeta {
+                width: w,
+                height: h,
+                orientation: exif_orientation(path).unwrap_or(1),
+                has_alpha: None,
+                mapped_capable: false,
+            });
+        }
+        return None;
+    }
+    if host.has_decoder_for_ext(&ext) || is_plugin_only_ext(&ext) {
+        return None;
+    }
+    if (crate::native::is_heif_ext(&ext) && crate::native::heif_available())
+        || (crate::native::is_raw_ext(&ext) && crate::native::raw_available())
+    {
+        return probe_wic(path).ok().map(|mut m| {
+            m.mapped_capable = false;
+            m
+        });
+    }
+    probe_wic(path).ok()
+}
+
 /// 用 WIC 解码一帧到 BGRA8。
-pub fn decode_wic(path: &Path) -> Result<Decoded, String> {
+pub fn decode_wic_with_options(path: &Path, opts: DecodeOptions) -> Result<Decoded, String> {
     com_init();
     let t0 = Instant::now();
     let fac = factory().map_err(|e| format!("WIC 工厂创建失败: {e}"))?;
@@ -59,6 +198,17 @@ pub fn decode_wic(path: &Path) -> Result<Decoded, String> {
     .map_err(|e| format!("打不开文件: {e}"))?;
 
     let frame = unsafe { decoder.GetFrame(0) }.map_err(|e| format!("取帧失败: {e}"))?;
+    let (mut w, mut h) = (0u32, 0u32);
+    unsafe { frame.GetSize(&mut w, &mut h) }.map_err(|e| format!("取尺寸失败: {e}"))?;
+    if w == 0 || h == 0 {
+        return Err("图像尺寸为 0".into());
+    }
+    // 转换器初始化前先做一次上限检查；正常路径 App 已在探测阶段拦截。
+    opts.check_limit(w, h)?;
+    let has_alpha_hint = unsafe { frame.GetPixelFormat() }
+        .ok()
+        .and_then(|g| alpha_hint_of_guid(&g));
+
     let conv = unsafe { fac.CreateFormatConverter() }.map_err(|e| format!("转换器创建失败: {e}"))?;
     unsafe {
         conv.Initialize(
@@ -72,15 +222,31 @@ pub fn decode_wic(path: &Path) -> Result<Decoded, String> {
     }
     .map_err(|e| format!("像素格式转换失败: {e}"))?;
 
-    let (mut w, mut h) = (0u32, 0u32);
     unsafe { conv.GetSize(&mut w, &mut h) }.map_err(|e| format!("取尺寸失败: {e}"))?;
     if w == 0 || h == 0 {
         return Err("图像尺寸为 0".into());
     }
+    opts.check_limit(w, h)?;
 
-    let stride = w * 4;
-    let mut buf = vec![0u8; (stride as usize) * (h as usize)];
-    unsafe { conv.CopyPixels(std::ptr::null(), stride, &mut buf) }.map_err(|e| format!("拷贝像素失败: {e}"))?;
+    let stride = w.checked_mul(4).ok_or_else(|| "图像宽度过大".to_string())?;
+    let len_u64 = (stride as u64)
+        .checked_mul(h as u64)
+        .ok_or_else(|| "图像像素缓冲长度溢出".to_string())?;
+    if len_u64 > usize::MAX as u64 {
+        return Err("图像像素缓冲超出当前进程可寻址范围".into());
+    }
+
+    let pixels = if opts.use_mapped {
+        let mut mapped = MappedImage::create(len_u64)?;
+        unsafe { conv.CopyPixels(std::ptr::null(), stride, mapped.as_mut_slice()) }
+            .map_err(|e| format!("拷贝像素失败: {e}"))?;
+        PixelSource::Mapped(Arc::new(mapped))
+    } else {
+        let mut buf = alloc_zeroed_bytes(len_u64 as usize)?;
+        unsafe { conv.CopyPixels(std::ptr::null(), stride, &mut buf) }
+            .map_err(|e| format!("拷贝像素失败: {e}"))?;
+        PixelSource::from_vec(buf)
+    };
 
     // 关掉 COM 对象引用，尽快释放 WIC 内部缓冲。
     drop(conv);
@@ -89,14 +255,98 @@ pub fn decode_wic(path: &Path) -> Result<Decoded, String> {
     drop(fac);
 
     let orientation = exif_orientation(path).unwrap_or(1);
-    Ok(Decoded { src_w: w, src_h: h, orientation, pixels: buf, decode_ms: t0.elapsed().as_secs_f64() * 1000.0 })
+    Ok(Decoded {
+        src_w: w,
+        src_h: h,
+        orientation,
+        pixels,
+        decode_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        has_alpha_hint,
+    })
+}
+
+pub fn decode_wic(path: &Path) -> Result<Decoded, String> {
+    decode_wic_with_options(path, DecodeOptions::default())
+}
+
+/// P2 首屏代理图：WIC BitmapScaler 流式缩放到 max_side 以内并转 BGRA。
+/// 峰值内存只与输出尺寸相关，不分配整图缓冲；仅用于大图首屏预览，高清仍由映射整图提供。
+pub fn decode_proxy_wic(path: &Path, max_side: u32) -> Result<Decoded, String> {
+    com_init();
+    let t0 = Instant::now();
+    let fac = factory().map_err(|e| format!("WIC 工厂创建失败: {e}"))?;
+    let wpath = wide(path);
+    let decoder = unsafe {
+        fac.CreateDecoderFromFilename(
+            PCWSTR(wpath.as_ptr()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )
+    }
+    .map_err(|e| format!("打不开文件: {e}"))?;
+    let frame = unsafe { decoder.GetFrame(0) }.map_err(|e| format!("取帧失败: {e}"))?;
+    let (mut w, mut h) = (0u32, 0u32);
+    unsafe { frame.GetSize(&mut w, &mut h) }.map_err(|e| format!("取尺寸失败: {e}"))?;
+    if w == 0 || h == 0 {
+        return Err("图像尺寸为 0".into());
+    }
+    let scale = (max_side as f32 / w.max(h) as f32).min(1.0);
+    if scale >= 1.0 {
+        return Err("图片尺寸不需要代理图".into());
+    }
+    let tw = ((w as f32 * scale).round() as u32).max(1);
+    let th = ((h as f32 * scale).round() as u32).max(1);
+
+    let scaler = unsafe { fac.CreateBitmapScaler() }.map_err(|e| format!("缩放器创建失败: {e}"))?;
+    unsafe { scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant) }
+        .map_err(|e| format!("初始化缩放器失败: {e}"))?;
+    let conv = unsafe { fac.CreateFormatConverter() }.map_err(|e| format!("转换器创建失败: {e}"))?;
+    unsafe {
+        conv.Initialize(
+            &scaler,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None::<&IWICPalette>,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+    }
+    .map_err(|e| format!("像素格式转换失败: {e}"))?;
+    let (mut cw, mut ch) = (0u32, 0u32);
+    unsafe { conv.GetSize(&mut cw, &mut ch) }.map_err(|e| format!("取尺寸失败: {e}"))?;
+    if cw == 0 || ch == 0 {
+        return Err("代理图尺寸为 0".into());
+    }
+    let stride = cw.checked_mul(4).ok_or_else(|| "图像宽度过大".to_string())?;
+    let len = (stride as usize)
+        .checked_mul(ch as usize)
+        .ok_or_else(|| "代理图像素缓冲长度溢出".to_string())?;
+    let mut buf = alloc_zeroed_bytes(len)?;
+    unsafe { conv.CopyPixels(std::ptr::null(), stride, &mut buf) }
+        .map_err(|e| format!("拷贝代理图像素失败: {e}"))?;
+    drop(conv);
+    drop(scaler);
+    drop(frame);
+    drop(decoder);
+    drop(fac);
+    let orientation = exif_orientation(path).unwrap_or(1);
+    Ok(Decoded {
+        src_w: cw,
+        src_h: ch,
+        orientation,
+        pixels: PixelSource::from_vec(buf),
+        decode_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        has_alpha_hint: None,
+    })
 }
 
 /// 统一解码入口（含插件分发）：有启用的解码插件时优先走插件，插件关闭/缺失给明确提示，
 /// 其余走内建 HEIC/RAW 与 WIC。
-pub fn decode_file_with_host(
+pub fn decode_file_with_host_opts(
     host: &crate::plugins::PluginHost,
     path: &Path,
+    opts: DecodeOptions,
 ) -> Result<Decoded, String> {
     let ext = path
         .extension()
@@ -106,12 +356,14 @@ pub fn decode_file_with_host(
     if let Some(p) = host.decoder_for_ext(&ext) {
         let t0 = Instant::now();
         let (w, h, pixels) = p.decode(path)?;
+        opts.check_limit(w, h)?;
         return Ok(Decoded {
             src_w: w,
             src_h: h,
             orientation: 1,
-            pixels,
+            pixels: PixelSource::from_vec(pixels),
             decode_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            has_alpha_hint: None,
         });
     }
     if host.has_decoder_for_ext(&ext) {
@@ -122,7 +374,14 @@ pub fn decode_file_with_host(
     if is_plugin_only_ext(&ext) {
         return Err("未找到 PSD/PSB 解码插件（plugins\\psd_decoder），请重新安装或检查插件目录".into());
     }
-    decode_file(path)
+    decode_file_with_options(path, opts)
+}
+
+pub fn decode_file_with_host(
+    host: &crate::plugins::PluginHost,
+    path: &Path,
+) -> Result<Decoded, String> {
+    decode_file_with_host_opts(host, path, DecodeOptions::default())
 }
 
 /// 只由插件提供解码能力的扩展名（内建 WIC / HEIC / RAW 均不能读）。
@@ -131,7 +390,7 @@ pub fn is_plugin_only_ext(ext: &str) -> bool {
 }
 
 /// 统一解码入口：HEIC / RAW 先走自带的静态库，其余（含回退）走 WIC。
-pub fn decode_file(path: &Path) -> Result<Decoded, String> {
+pub fn decode_file_with_options(path: &Path, opts: DecodeOptions) -> Result<Decoded, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -140,6 +399,7 @@ pub fn decode_file(path: &Path) -> Result<Decoded, String> {
     if let Some(r) = crate::native::decode_native(path) {
         match r {
             Ok((w, h, pixels, ms)) => {
+                opts.check_limit(w, h)?;
                 return Ok(Decoded {
                     src_w: w,
                     src_h: h,
@@ -148,8 +408,9 @@ pub fn decode_file(path: &Path) -> Result<Decoded, String> {
                     } else {
                         1
                     },
-                    pixels,
+                    pixels: PixelSource::from_vec(pixels),
                     decode_ms: ms,
+                    has_alpha_hint: None,
                 });
             }
             Err(_e) if crate::native::is_heif_ext(&ext) => {
@@ -157,11 +418,15 @@ pub fn decode_file(path: &Path) -> Result<Decoded, String> {
             }
             Err(e) => {
                 // RAW：系统 RAW 编解码器也可能能用，失败再报自带库的错
-                return decode_wic(path).map_err(|_| e);
+                return decode_wic_with_options(path, opts).map_err(|_| e);
             }
         }
     }
-    decode_wic(path)
+    decode_wic_with_options(path, opts)
+}
+
+pub fn decode_file(path: &Path) -> Result<Decoded, String> {
+    decode_file_with_options(path, DecodeOptions::default())
 }
 
 /// 缩略图解码（含插件分发）：插件扩展名优先走解码插件，关闭或缺失时不回退 WIC。
@@ -247,7 +512,7 @@ pub fn decode_thumb(path: &Path, max_side: u32) -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     let stride = cw * 4;
-    let mut buf = vec![0u8; (stride as usize) * (ch as usize)];
+    let mut buf = alloc_zeroed_bytes((stride as usize) * (ch as usize)).ok()?;
     unsafe { conv.CopyPixels(std::ptr::null(), stride, &mut buf) }.ok()?;
     Some(crate::tiler::apply_orientation_bgra(cw, ch, &buf, o))
 }
@@ -293,9 +558,30 @@ fn scale_box(w: u32, h: u32, bgra: &[u8], max_side: u32) -> (u32, u32, Vec<u8>) 
     (tw, th, out)
 }
 
+/// 只读文件头部若干字节（EXIF 方向、TIFF IFD0 通常都在文件开头附近）。
+fn read_head(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; max_bytes];
+    let mut n = 0usize;
+    loop {
+        match f.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => {
+                n += k;
+                if n >= max_bytes {
+                    break;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    buf.truncate(n);
+    Some(buf)
+}
+
 /// 迷你 EXIF：返回 Orientation（1..8）。失败返回 None。
 pub fn exif_orientation(path: &Path) -> Option<u16> {
-    let data = std::fs::read(path).ok()?;
+    let data = read_head(path, 4 * 1024 * 1024)?;
     if data.len() < 12 {
         return None;
     }
@@ -413,3 +699,35 @@ pub const ASSOC_EXTS: &[&str] = &[
     "jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "webp", "ico", "heic", "heif", "avif", "dds",
     "cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2", "psd", "psb",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encode::{SaveOpts, write_image};
+
+    #[test]
+    fn proxy_decode_scales_down_and_outputs_bgra() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("_target/proxy_rt");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("proxy_rt.png");
+        let (w, h) = (256u32, 128u32);
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for i in (0..src.len()).step_by(4) {
+            src[i] = 200;
+            src[i + 1] = 120;
+            src[i + 2] = 40;
+            src[i + 3] = 255;
+        }
+        let opts = SaveOpts { quality: 100, keep_exif: false, keep_icc: false, allow_overwrite: true, src: None };
+        write_image(&p, w, h, &src, &opts).unwrap();
+        assert!(decode_proxy_wic(&p, w).is_err(), "尺寸不超过 max_side 时不需要代理图");
+        let d = decode_proxy_wic(&p, 64).unwrap();
+        assert_eq!((d.src_w, d.src_h), (64, 32));
+        assert_eq!(d.pixels.len(), 64 * 32 * 4);
+        assert!(!d.pixels.is_mapped());
+        let s = d.pixels.as_slice();
+        assert!(s[0] > 150 && s[1] > 80 && s[2] > 20, "BGRA 颜色应接近源图: {:?}", &s[0..4]);
+        assert!(s[3] > 200);
+        let _ = std::fs::remove_file(&p);
+    }
+}

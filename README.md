@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2026123003-4C9EFF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-2026123101-4C9EFF?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square">
   <img alt="renderer" src="https://img.shields.io/badge/renderer-egui%20%2B%20wgpu-0F766E?style=flat-square">
@@ -38,6 +38,7 @@
 - **小地图**：图片放大超出窗口时，右下角显示整图小地图，可点击或拖动定位视口
 - **真全屏**：全屏覆盖整个屏幕（含任务栏），隐藏标题栏与工具条，Esc 退出并还原窗口；在画布内双击图片也可进入 / 退出全屏
 - **大图渲染**：512×512 瓦片 + mipmap 级联 + LRU 纹理池，万像素级大图分块解码与缩放
+- **大图内存优化**：解码前先按尺寸做像素上限、可用内存与临时磁盘预算检查；超过阈值的超大图写入临时文件并内存映射，不再一次性占满堆内存，关闭或切换图片自动清理；大图加载时先显示低分辨率代理图，再无缝切到高清映射图
 - **两种主题**：深色 / 浅色 / 跟随 Windows 系统；设置自动保存到 `%APPDATA%\SimplePicViewer\settings.json`
 - **玻璃效果**：设置 → 外观可开启系统玻璃 / 亚克力背景（Windows 11 使用亚克力，Windows 10 使用窗口模糊），默认关闭；切换即时生效并保存，全屏时自动保持不透明背景，系统或图形后端不支持时自动禁用
 - **窗口体验**：无边框自绘标题栏窗口带系统原生阴影，全屏无阴影；首次启动默认约 1100×720 并在当前屏幕工作区居中，退出时记住普通窗口尺寸（最大化 / 全屏不覆盖），下次启动按当前工作区自适应恢复
@@ -94,7 +95,7 @@
 
 系统要求：**Windows 10 / 11 x64**。
 
-1. 运行安装包 `SimplePicViewer-Setup-2026123003.exe`，按向导完成安装。
+1. 运行安装包 `SimplePicViewer-Setup-2026123101.exe`，按向导完成安装。
 2. 安装向导的任务页默认勾选「将简单图片查看器设为默认图片查看器（安装完成后打开系统默认应用设置）」。
 3. 安装完成后会打开引导卡片并拉起 Windows「默认应用」设置页，按提示确认一次即可。
 
@@ -149,7 +150,7 @@ python scripts\verify_psd.py          # PSD/PSB 插件与样本自检（无界�
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
-# 自动递增版本号并输出：dist\SimplePicViewer-Setup-2026123003.exe
+# 自动递增版本号并输出：dist\SimplePicViewer-Setup-2026123101.exe
 # （scripts\out\ 同步生成；同一天再次运行自动递增为 -2、-3…）
 ```
 

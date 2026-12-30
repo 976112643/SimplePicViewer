@@ -450,7 +450,7 @@ mod tests {
             let bytes = std::fs::metadata(&p).unwrap().len();
             let d = crate::decode::decode_file(&p).unwrap_or_else(|e| panic!("{ext} 解码失败: {e}"));
             assert_eq!((d.src_w, d.src_h), (w, h), "{ext} 尺寸不对");
-            let (mae, max, max_a) = diff(&src, &d.pixels);
+            let (mae, max, max_a) = diff(&src, d.pixels.as_slice());
             println!("RT {ext:<4} bytes={bytes:<7} mae={mae:.3} max={max} max_alpha={max_a}");
             match *ext {
                 "png" | "tif" | "ico" | "webp" => {
@@ -474,7 +474,7 @@ mod tests {
             let opts = SaveOpts { quality: q, keep_exif: false, keep_icc: false, allow_overwrite: true, src: None };
             write_image(&p, w, h, &smooth, &opts).unwrap();
             let d = crate::decode::decode_file(&p).unwrap();
-            let (mae, max, _) = diff(&smooth, &d.pixels);
+            let (mae, max, _) = diff(&smooth, d.pixels.as_slice());
             let bytes = std::fs::metadata(&p).unwrap().len();
             println!("RT smooth {ext}-q{q} bytes={bytes} mae={mae:.3} max={max}");
             let limit = if ext == "webp" { 10.0 } else { 6.0 };
@@ -488,7 +488,7 @@ mod tests {
         let opts = SaveOpts { quality: 90, keep_exif: false, keep_icc: false, allow_overwrite: true, src: None };
         write_image(&p, w, h, &smooth, &opts).unwrap();
         let d = crate::decode::decode_file(&p).unwrap();
-        let (mae, max, _) = diff(&smooth, &d.pixels);
+        let (mae, max, _) = diff(&smooth, d.pixels.as_slice());
         println!("RT smooth gif bytes={} mae={mae:.3} max={max}", std::fs::metadata(&p).unwrap().len());
         assert!(mae < 12.0, "GIF 量化误差过大: {mae}"); // 256 色 MedianCut 量化彩虹渐变，10 以内属正常
     }

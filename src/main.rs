@@ -22,10 +22,12 @@ mod app;
 mod assoc;
 mod bench;
 mod bench2;
+mod budget;
 mod decode;
 mod edit;
 mod encode;
 mod glass;
+mod mapped;
 mod memprobe;
 mod native;
 mod plugins;
@@ -289,17 +291,18 @@ fn main() -> eframe::Result<()> {
             match decode::decode_file_with_host(&host, f) {
                 Ok(d) => {
                     // 取样校验：全零像素说明解出来是空图
-                    let n = d.pixels.len() / 4;
+                    let px = d.pixels.as_slice();
+                    let n = px.len() / 4;
                     let step = (n / 4096).max(1);
                     let mut nz = 0usize;
                     let mut sum = 0u64;
                     let mut i = 0usize;
                     while i < n {
                         let p = i * 4;
-                        if d.pixels[p] | d.pixels[p + 1] | d.pixels[p + 2] != 0 {
+                        if px[p] | px[p + 1] | px[p + 2] != 0 {
                             nz += 1;
                         }
-                        sum += d.pixels[p] as u64 + d.pixels[p + 1] as u64 + d.pixels[p + 2] as u64;
+                        sum += px[p] as u64 + px[p + 1] as u64 + px[p + 2] as u64;
                         i += step;
                     }
                     println!(

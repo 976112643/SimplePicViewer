@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use plugin_api::{
     API_VERSION, DecoderVtable, ENTRY_SYMBOL, IV_ERR_DECODE, IV_ERR_IO, IV_ERR_PANIC,
     IV_ERR_TOO_LARGE, IV_ERR_UNSUPPORTED, IV_OK, KIND_DECODER, KIND_EXPORTER, KIND_TOOL,
-    PluginRoot, check_header,
+    PROBE_SYMBOL, PluginRoot, check_header,
 };
 use serde::Deserialize;
 
@@ -109,7 +109,15 @@ impl Plugin {
             }
             let (w, h) = (img.width, img.height);
             let slice = std::slice::from_raw_parts(img.data, img.data_len);
-            let out = slice.to_vec();
+            let data_len = img.data_len;
+            let mut out: Vec<u8> = Vec::new();
+            if out.try_reserve_exact(data_len).is_err() {
+                if let Some(free) = free {
+                    free(&mut img);
+                }
+                return Err("内存不足，无法分配插件返回的图片缓冲".to_string());
+            }
+            out.extend_from_slice(slice);
             if let Some(free) = free {
                 free(&mut img);
             }
@@ -119,6 +127,25 @@ impl Plugin {
             Ok(v) => v,
             Err(_) => Err("插件内部 panic（已拦截，未跨 ABI）".into()),
         }
+    }
+
+    /// 可选尺寸探测：插件导出 `iv_plugin_probe` 时可在不分配像素的情况下拿宽高。
+    pub fn probe_size(&self, path: &Path) -> Option<(u32, u32)> {
+        let lib = self.lib.as_ref()?;
+        let sym: libloading::Symbol<
+            unsafe extern "C" fn(*const u8, usize, *mut u32, *mut u32) -> i32,
+        > = unsafe { lib.get(PROBE_SYMBOL) }.ok()?;
+        let utf8 = path.to_string_lossy().into_owned();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            let (mut w, mut h) = (0u32, 0u32);
+            let rc = sym(utf8.as_ptr(), utf8.len(), &mut w, &mut h);
+            if rc == IV_OK && w > 0 && h > 0 {
+                Some((w, h))
+            } else {
+                None
+            }
+        }));
+        res.ok().flatten()
     }
 }
 

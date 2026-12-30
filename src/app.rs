@@ -22,7 +22,8 @@ use eframe::egui_wgpu;
 
 use crate::bench::{Bench, Stage};
 use crate::bench2::{Bench2, Stage2};
-use crate::decode::{self, Decoded};
+use crate::decode::{self, DecodeOptions, Decoded};
+use crate::mapped::PixelSource;
 use crate::edit::{self, Filter, Op, Work};
 use crate::encode::{self, SaveOpts};
 use crate::plugins::PluginHost;
@@ -276,6 +277,7 @@ fn make_minimap_texture(ctx: &egui::Context, doc: &Doc) -> egui::TextureHandle {
     let tw = ((dw as f32 * scale).round() as u32).max(1);
     let th = ((dh as f32 * scale).round() as u32).max(1);
     let mut rgba = vec![0u8; (tw * th * 4) as usize];
+    let pixels = doc.pixels.as_slice();
     for y in 0..th {
         let iy = (((y as f32 + 0.5) * dh as f32 / th as f32) as u32).min(dh - 1);
         for x in 0..tw {
@@ -283,11 +285,11 @@ fn make_minimap_texture(ctx: &egui::Context, doc: &Doc) -> egui::TextureHandle {
             let (sx, sy) = crate::tiler::orient_src(doc.orientation, ix, iy, doc.src_w, doc.src_h);
             let s = ((sy as usize) * doc.src_w as usize + sx as usize) * 4;
             let d = ((y as usize) * tw as usize + x as usize) * 4;
-            if s + 4 <= doc.pixels.len() {
-                rgba[d] = doc.pixels[s + 2];
-                rgba[d + 1] = doc.pixels[s + 1];
-                rgba[d + 2] = doc.pixels[s];
-                rgba[d + 3] = doc.pixels[s + 3];
+            if s + 4 <= pixels.len() {
+                rgba[d] = pixels[s + 2];
+                rgba[d + 1] = pixels[s + 1];
+                rgba[d + 2] = pixels[s];
+                rgba[d + 3] = pixels[s + 3];
             }
         }
     }
@@ -533,6 +535,8 @@ impl Thumbs {
 }
 
 enum LoadMsg {
+    /// P2：大图首屏低分辨率代理图（映射整图仍在后台解码，收到后自动替换为高清）。
+    Proxy(Box<(PathBuf, Decoded)>),
     Ok(Box<(PathBuf, Decoded, Option<String>)>),
     Err(String),
 }
@@ -623,6 +627,9 @@ pub struct App {
 
     load_rx: Option<Receiver<LoadMsg>>,
     load_t0: Option<Instant>,
+    loading_big: bool,
+    /// 当前显示的文档是否为大图首屏代理图（等待后台全分辨率映射图替换）。
+    proxy_pending: bool,
     full_quality_at: Option<Instant>,
 
     show_settings: bool,
@@ -824,6 +831,8 @@ impl App {
             maximized: false,
             load_rx: None,
             load_t0: None,
+            loading_big: false,
+            proxy_pending: false,
             full_quality_at: None,
             show_settings: false,
             settings_cat: 0,
@@ -941,6 +950,7 @@ impl App {
         if let Some(p) = open {
             app.open_path(p);
         }
+        crate::budget::cleanup_stale_cache();
         app
     }
 
@@ -1140,6 +1150,8 @@ impl App {
 
     fn open_path(&mut self, path: PathBuf) {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        self.loading_big = false;
+        self.proxy_pending = false;
         let handled_by_plugin = self.plugins.has_decoder_for_ext(&ext);
         if handled_by_plugin && self.plugins.decoder_for_ext(&ext).is_none() {
             self.error = Some((
@@ -1160,6 +1172,37 @@ impl App {
             self.load_rx = None;
             return;
         }
+
+        // P0：解码前只读文件头，先检查像素上限、内存余量与临时磁盘空间。
+        let mut opts = DecodeOptions::limited(self.settings.max_decode_mp, false);
+        if let Some(meta) = decode::probe_file_with_host(&self.plugins, &path) {
+            let current_bytes = self
+                .doc
+                .as_ref()
+                .map(|d| d.pixels.len() as u64)
+                .unwrap_or(0);
+            match crate::budget::plan(
+                meta.width,
+                meta.height,
+                self.settings.max_decode_mp,
+                current_bytes,
+                meta.mapped_capable,
+            ) {
+                Ok(plan) => {
+                    opts.use_mapped = plan.use_mapped;
+                    self.loading_big = plan.use_mapped;
+                    if plan.release_old_first {
+                        self.release_current_doc();
+                    }
+                }
+                Err(e) => {
+                    self.error = Some((e.to_string(), Instant::now()));
+                    self.load_rx = None;
+                    return;
+                }
+            }
+        }
+
         let (tx, rx) = channel::<LoadMsg>();
         if handled_by_plugin {
             let p = path.clone();
@@ -1171,7 +1214,7 @@ impl App {
                     let host = PluginHost::load_all(|id, d| *enabled.get(id).unwrap_or(&d));
                     let plugin_id =
                         host.decoder_for_ext(&ext_for_thread).map(|pl| pl.manifest.id.clone());
-                    let msg = match decode::decode_file_with_host(&host, &p) {
+                    let msg = match decode::decode_file_with_host_opts(&host, &p, opts) {
                         Ok(d) => LoadMsg::Ok(Box::new((p, d, plugin_id))),
                         Err(e) => LoadMsg::Err(e),
                     };
@@ -1183,7 +1226,15 @@ impl App {
             std::thread::Builder::new()
                 .name("wic-decode".into())
                 .spawn(move || {
-                    let msg = match decode::decode_file(&p) {
+                    // P2：大图先发一张低分辨率代理图让首屏尽快可见，再继续映射解码全分辨率。
+                    if opts.use_mapped {
+                        if let Ok(proxy) = decode::decode_proxy_wic(&p, 2560) {
+                            if tx.send(LoadMsg::Proxy(Box::new((p.clone(), proxy)))).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    let msg = match decode::decode_file_with_options(&p, opts) {
                         Ok(d) => LoadMsg::Ok(Box::new((p, d, None))),
                         Err(e) => LoadMsg::Err(e),
                     };
@@ -1202,6 +1253,17 @@ impl App {
         self.thumbs.reset(&files, ctx, self.settings.plugin_enabled.clone());
     }
 
+    /// 解码前释放当前图片及其编辑基线、瓦片纹理，给新图腾出内存。
+    fn release_current_doc(&mut self) {
+        self.load_rx = None;
+        self.proxy_pending = false;
+        self.worker = None;
+        self.doc = None;
+        self.reset_edit();
+        self.pool().clear();
+        self.minimap = None;
+    }
+
     /// 切图/重开时清空编辑状态（不保存任何中间结果，符合「永不覆盖原图」）。
     fn reset_edit(&mut self) {
         self.base = None;
@@ -1215,6 +1277,50 @@ impl App {
         self.save_dlg = None;
     }
 
+    /// 安装 P2 首屏代理图：仅替换显示文档，不结束本次加载（load_rx 保留，高清解码完成后替换）。
+    fn install_proxy(&mut self, path: PathBuf, dec: Decoded) {
+        // 若当前已经是同一文件的完整图，就不再用代理图倒退。
+        if self.doc.as_ref().is_some_and(|d| d.path == path && d.pixels.len() >= dec.pixels.len()) {
+            return;
+        }
+        let file_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let (dw, dh) = Doc::display_dims(dec.src_w, dec.src_h, dec.orientation);
+        let has_alpha = match dec.has_alpha_hint {
+            Some(false) => false,
+            Some(true) => crate::tiler::has_transparency(dec.pixels.as_slice()),
+            None => crate::tiler::has_transparency(dec.pixels.as_slice()),
+        };
+        let doc = Arc::new(Doc {
+            path,
+            src_w: dec.src_w,
+            src_h: dec.src_h,
+            orientation: dec.orientation,
+            width: dw,
+            height: dh,
+            pixels: dec.pixels,
+            decode_ms: dec.decode_ms,
+            file_bytes,
+            from_plugin: None,
+            has_alpha,
+        });
+        self.pool().clear();
+        let (cw, ch) = (self.canvas.width(), self.canvas.height());
+        let fit = self.settings.fit_on_open || cw < 1.0 || ch < 1.0;
+        self.cam = if fit {
+            Camera::fit(dw, dh, self.fit_area())
+        } else {
+            Camera { offset: [(cw - dw as f32) * 0.5, (ch - dh as f32) * 0.5], zoom: 1.0 }
+        };
+        self.fit_mode = fit;
+        self.last_level = None;
+        self.resize_level = None;
+        self.minimap = None;
+        self.worker = Some(TileWorker::new(doc.clone()));
+        self.doc = Some(doc);
+        self.proxy_pending = true;
+        self.full_quality_at = None;
+    }
+
     fn install_doc(&mut self, path: PathBuf, dec: Decoded, plugin: Option<String>) {
         let max_px = self.settings.max_decode_mp as u64 * 1_000_000;
         if (dec.src_w as u64) * (dec.src_h as u64) > max_px {
@@ -1226,11 +1332,24 @@ impl App {
                 Instant::now(),
             ));
             self.load_rx = None;
+            self.loading_big = false;
+            self.proxy_pending = false;
             return;
         }
         let file_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let (dw, dh) = Doc::display_dims(dec.src_w, dec.src_h, dec.orientation);
-        let has_alpha = crate::tiler::has_transparency(&dec.pixels);
+        let has_alpha = match dec.has_alpha_hint {
+            Some(false) => false,
+            Some(true) => {
+                // 映射大图不预扫描整幅缓冲，避免把 1GB+ 临时页全部读入；按有 alpha 处理。
+                dec.pixels.is_mapped()
+                    || crate::tiler::has_transparency(dec.pixels.as_slice())
+            }
+            None => {
+                dec.pixels.is_mapped()
+                    || crate::tiler::has_transparency(dec.pixels.as_slice())
+            }
+        };
         let doc = Arc::new(Doc {
             path,
             src_w: dec.src_w,
@@ -1238,31 +1357,48 @@ impl App {
             orientation: dec.orientation,
             width: dw,
             height: dh,
-            pixels: Arc::new(dec.pixels),
+            pixels: dec.pixels,
             decode_ms: dec.decode_ms,
             file_bytes,
             from_plugin: plugin,
             has_alpha,
         });
+        let keep_proxy_cam = if self.proxy_pending {
+            self.doc.as_ref().and_then(|old| {
+                (old.path == doc.path && old.pixels.len() < doc.pixels.len())
+                    .then_some((old.width as f32, old.height as f32, self.cam, self.fit_mode))
+            })
+        } else {
+            None
+        };
         self.pool().clear();
         // 「打开时自动适应窗口」：开 = 等比放大/缩小到完整显示（不超过 100%）并跟随窗口尺寸；关 = 100% 居中
         let (cw, ch) = (self.canvas.width(), self.canvas.height());
         let fit = self.settings.fit_on_open || cw < 1.0 || ch < 1.0;
-        self.cam = if fit {
-            Camera::fit(dw, dh, self.fit_area())
+        if let Some((old_w, _old_h, old_cam, false)) = keep_proxy_cam {
+            // 用户在代理图阶段已缩放/平移：按像素尺寸比例映射到全分辨率，保持画面位置不跳动。
+            let k = (dw as f32 / old_w).max(0.001);
+            self.cam = Camera { offset: old_cam.offset, zoom: old_cam.zoom / k };
+            self.fit_mode = false;
         } else {
-            Camera {
-                offset: [(cw - dw as f32) * 0.5, (ch - dh as f32) * 0.5],
-                zoom: 1.0,
-            }
-        };
-        self.fit_mode = fit;
+            self.cam = if fit {
+                Camera::fit(dw, dh, self.fit_area())
+            } else {
+                Camera {
+                    offset: [(cw - dw as f32) * 0.5, (ch - dh as f32) * 0.5],
+                    zoom: 1.0,
+                }
+            };
+            self.fit_mode = fit;
+        }
         self.last_level = None;
         self.resize_level = None;
         self.minimap = None;
         self.worker = Some(TileWorker::new(doc.clone()));
         self.doc = Some(doc);
         self.load_rx = None;
+        self.loading_big = false;
+        self.proxy_pending = false;
         self.full_quality_at = None;
     }
 
@@ -1393,13 +1529,41 @@ impl App {
         if self.base.is_some() {
             return true;
         }
+        if self.proxy_pending {
+            self.error = Some((
+                "大图高清版仍在后台解码，请稍候再编辑".to_string(),
+                Instant::now(),
+            ));
+            return false;
+        }
         let Some(doc) = self.doc.clone() else { return false };
         let (w, h) = Doc::display_dims(doc.src_w, doc.src_h, doc.orientation);
         let pixels: Arc<Vec<u8>> = if doc.orientation <= 1 {
-            doc.pixels.clone()
+            if let Some(arc) = doc.pixels.memory_arc() {
+                arc
+            } else {
+                match doc.pixels.try_to_vec() {
+                    Ok(v) => Arc::new(v),
+                    Err(e) => {
+                        self.error = Some((e, Instant::now()));
+                        return false;
+                    }
+                }
+            }
         } else {
             // 与瓦片渲染共用同一张方向映射表，保证编辑基线、裁切坐标与屏幕所见一致
-            let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+            let len = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|n| n.checked_mul(4))
+                .unwrap_or(0);
+            let mut out = match crate::mapped::alloc_zeroed_bytes(len) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.error = Some((e, Instant::now()));
+                    return false;
+                }
+            };
+            let src = doc.pixels.as_slice();
             let stride = (w as usize) * 4;
             for dy in 0..h {
                 for dx in 0..w {
@@ -1412,7 +1576,7 @@ impl App {
                     );
                     let s = (sy as usize * doc.src_w as usize + sx as usize) * 4;
                     let d = dy as usize * stride + dx as usize * 4;
-                    out[d..d + 4].copy_from_slice(&doc.pixels[s..s + 4]);
+                    out[d..d + 4].copy_from_slice(&src[s..s + 4]);
                 }
             }
             Arc::new(out)
@@ -1433,7 +1597,7 @@ impl App {
             orientation: 1,
             width: work.w,
             height: work.h,
-            pixels: work.pixels.clone(),
+            pixels: PixelSource::Memory(work.pixels.clone()),
             decode_ms: old.decode_ms,
             file_bytes: old.file_bytes,
             from_plugin: old.from_plugin.clone(),
@@ -2862,7 +3026,7 @@ impl App {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        "正在打开…",
+                        if self.loading_big { "正在解码大图…" } else { "正在打开…" },
                         FontId::proportional(14.0),
                         theme.text_dim,
                     );
@@ -3141,15 +3305,26 @@ impl App {
     fn pump_tiles(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.load_rx {
             match rx.try_recv() {
+                Ok(LoadMsg::Proxy(b)) => {
+                    let (p, d) = *b;
+                    self.install_proxy(p, d);
+                }
                 Ok(LoadMsg::Ok(b)) => {
                     let (p, d, plugin) = *b;
                     self.install_doc(p, d, plugin);
                 }
                 Ok(LoadMsg::Err(e)) => {
+                    // 若已经显示代理图，保留它并提示高清解码失败，避免画面突然消失。
                     self.error = Some((e, Instant::now()));
                     self.load_rx = None;
+                    self.loading_big = false;
+                    self.proxy_pending = false;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.load_rx = None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.load_rx = None;
+                    self.loading_big = false;
+                    self.proxy_pending = false;
+                }
                 Err(_) => ctx.request_repaint(),
             }
         }
@@ -3737,7 +3912,7 @@ impl App {
                 let _ = self.settings.save();
             }
             ui.add_space(6.0);
-            set_hint(ui, &theme, "瓦片池越大，来回切换大图越顺滑，占用内存越多；超过解码上限的图片会提示并拒绝打开。");
+            set_hint(ui, &theme, "瓦片池越大，来回切换大图越顺滑，占用内存越多；超过解码上限的图片会提示并拒绝打开。像素缓冲超过 512 MB 的超大图会先显示低分辨率预览，再映射到临时文件打开，关闭或切图后自动清理。");
         });
         set_section_label(ui, &theme, "打开");
         set_card(ui, &theme, |ui| {
@@ -4933,18 +5108,18 @@ impl App {
     /// 把当前显示的图（含已做的旋转/翻转/裁切/缩放编辑）以 DIB 写入剪贴板。
     fn copy_image_to_clipboard(&mut self) {
         let Some(doc) = self.doc.clone() else { return };
-        let (w, h, px) = if doc.orientation == 1 || (doc.src_w == doc.width && doc.src_h == doc.height)
+        let res = if doc.orientation == 1 || (doc.src_w == doc.width && doc.src_h == doc.height)
         {
-            (doc.width, doc.height, doc.pixels.clone())
+            crate::system::copy_bgra_as_dib(doc.pixels.as_slice(), doc.width, doc.height)
         } else if self.ensure_base() {
             match self.base.clone() {
-                Some((w, h, p)) => (w, h, p),
+                Some((w, h, p)) => crate::system::copy_bgra_as_dib(p.as_slice(), w, h),
                 None => return,
             }
         } else {
             return;
         };
-        match crate::system::copy_bgra_as_dib(&px, w, h) {
+        match res {
             Ok(()) => self.error = Some(("已复制图片到剪贴板".into(), Instant::now())),
             Err(e) => self.error = Some((format!("复制图片失败：{e}"), Instant::now())),
         }
@@ -5586,6 +5761,7 @@ impl App {
             }
             _ => {
                 if now.duration_since(self.shot_at.unwrap_or(now)).as_millis() > 400 {
+                    self.release_current_doc();
                     std::process::exit(0);
                 }
                 ctx.request_repaint();
@@ -5635,10 +5811,11 @@ impl App {
             if waited >= m.ready_ms.unwrap_or(0) + m.settle_ms {
                 let pool = self.pool();
                 let detail = format!(
-                    "pool={:.1}MB/{}块 doc={:.1}MB files={}",
+                    "pool={:.1}MB/{}块 doc={:.1}MB{} files={}",
                     pool.bytes() as f64 / 1048576.0,
                     pool.len(),
                     self.doc.as_ref().map(|d| d.pixels.len() as f64 / 1048576.0).unwrap_or(0.0),
+                    self.doc.as_ref().map(|d| if d.pixels.is_mapped() { "(mapped)" } else { "" }).unwrap_or(""),
                     self.files.len()
                 );
                 drop(pool);
@@ -5659,6 +5836,31 @@ impl App {
                 let next = m.files[m.step].clone();
                 self.open_path(next);
             }
+        } else if self.load_rx.is_none()
+            && self.doc.as_ref().map(|d| d.path != target).unwrap_or(true)
+            && m.entered.elapsed().as_millis() >= 500
+        {
+            // 预算拦截/解码失败不会产生新 doc，记一条失败采样后继续下一张，避免自检卡死。
+            let label = format!(
+                "失败#{} open:{}",
+                m.step + 1,
+                crate::memprobe::file_short(&target)
+            );
+            m.samples.push(crate::memprobe::sample(
+                &label,
+                Some("未打开（超限、资源不足或解码失败）".into()),
+                &m.wall0,
+                &m.entered,
+            ));
+            m.step += 1;
+            if m.step >= m.files.len() {
+                self.mem_finish(&mut m, ctx);
+                return;
+            }
+            m.entered = Instant::now();
+            m.ready_ms = None;
+            let next = m.files[m.step].clone();
+            self.open_path(next);
         }
         self.mem = Some(m);
     }
@@ -5674,6 +5876,8 @@ impl App {
             crate::memprobe::write_report(m, &[]);
             m.finished = true;
         }
+        // process::exit 不跑 Drop，先显式释放映射文件，避免自检结束留下大图缓存。
+        self.release_current_doc();
         std::process::exit(0);
     }
 }

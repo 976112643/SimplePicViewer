@@ -1,13 +1,16 @@
 //! 瓦片金字塔（CPU 侧）。
 //!
-//! 设计：不为整图预生成所有 mip 级，只保留一份全分辨率 BGRA 缓冲，
-//! 按 `(level, tx, ty)` 需要时才用盒式滤波下采样出 512×512 瓦片。
+//! 设计：不为整图预生成所有 mip 级，像素后端只保留一份全分辨率 BGRA
+//! （普通图片在内存，大图在临时映射文件），按 `(level, tx, ty)` 需要时才用
+//! 盒式滤波下采样出 512×512 瓦片。
 //! 好处：内存只多出「当前可见瓦片」，代价是重复缩放时重算（有瓦片缓存兜底）。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::Arc;
+
+use crate::mapped::PixelSource;
 
 pub const TILE: u32 = 512;
 
@@ -30,7 +33,7 @@ pub struct Doc {
     pub width: u32,
     pub height: u32,
     /// BGRA8，行优先，stride = src_w * 4。
-    pub pixels: Arc<Vec<u8>>,
+    pub pixels: PixelSource,
     /// 该图解码耗时（毫秒）。
     pub decode_ms: f64,
     /// 文件字节数。
@@ -119,9 +122,9 @@ impl Doc {
     }
 
     #[inline]
-    fn px(&self, sx: u32, sy: u32) -> &[u8] {
-        let off = (sy as usize * self.src_w as usize + sx as usize) * 4;
-        &self.pixels[off..off + 4]
+    fn px(pixels: &[u8], sx: u32, sy: u32, src_w: u32) -> &[u8] {
+        let off = (sy as usize * src_w as usize + sx as usize) * 4;
+        &pixels[off..off + 4]
     }
 
     /// 生成一块瓦片，返回（有效宽、有效高、BGRA 数据，尺寸恒为 TILE×TILE）。
@@ -136,6 +139,7 @@ impl Doc {
         if tw == 0 || th == 0 {
             return (tw, th, out);
         }
+        let pixels = self.pixels.as_slice();
         let f = 1u32 << key.level;
 
         // 快路径：全分辨率 + 无方向变换，直接按行拷贝。
@@ -146,7 +150,7 @@ impl Doc {
                 let srow = (sy as usize * self.src_w as usize + sx0 as usize) * 4;
                 let drow = (oy as usize * TILE as usize) * 4;
                 let bytes = (tw as usize) * 4;
-                out[drow..drow + bytes].copy_from_slice(&self.pixels[srow..srow + bytes]);
+                out[drow..drow + bytes].copy_from_slice(&pixels[srow..srow + bytes]);
             }
             return (tw, th, out);
         }
@@ -165,7 +169,7 @@ impl Doc {
                     for tx in 0..taps {
                         let dx = (bx + tx * stepf).min(self.width - 1);
                         let (sx, sy) = self.map_src(dx, dy);
-                        let p = self.px(sx, sy);
+                        let p = Self::px(pixels, sx, sy, self.src_w);
                         b += p[0] as u32;
                         g += p[1] as u32;
                         r += p[2] as u32;

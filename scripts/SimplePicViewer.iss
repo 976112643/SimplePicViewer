@@ -1,5 +1,5 @@
 ; =============================================================================
-; 简单图片查看器 2026123003 — Inno Setup 安装脚本
+; 简单图片查看器 2026123101 — Inno Setup 安装脚本
 ;
 ; 版本号由仓库根目录 VERSION 统一维护（日期 + 当日版数，由 scripts\version.ps1 自动递增并
 ; 同步本脚本的 AppVersion 默认值）；build.ps1 也可用 /DAppVersion=... 在编译期覆盖。
@@ -19,7 +19,7 @@
 
 #define AppName "简单图片查看器"
 #ifndef AppVersion
-#define AppVersion "2026123003"
+#define AppVersion "2026123101"
 #endif
 #define AppExe "SimplePicViewer.exe"
 #define ProgID "SimplePicViewer.Image"
