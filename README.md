@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-20261230-2-4C9EFF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-20261230-3-4C9EFF?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square">
   <img alt="renderer" src="https://img.shields.io/badge/renderer-egui%20%2B%20wgpu-0F766E?style=flat-square">
@@ -32,11 +32,11 @@
 ## 功能特性
 
 ### 看图
-- **顺手的基本操作**：滚轮以光标为中心缩放，按住左键拖动平移，双击在「适应窗口 / 100%」之间切换
+- **顺手的基本操作**：滚轮以光标为中心缩放，按住左键拖动平移，双击图片进入 / 退出全屏
 - **目录内切图**：← / → 或 PageUp / PageDown 循环切换同目录图片，Home / End 跳到首尾；窗口左右边缘悬停会淡入圆形切图箭头
 - **缩略图画廊**：按住 Tab 显示、松开隐藏；点按 Tab 或空格开关，点击缩略图直接切换
 - **小地图**：图片放大超出窗口时，右下角显示整图小地图，可点击或拖动定位视口
-- **真全屏**：全屏覆盖整个屏幕（含任务栏），隐藏标题栏与工具条，Esc 退出并还原窗口
+- **真全屏**：全屏覆盖整个屏幕（含任务栏），隐藏标题栏与工具条，Esc 退出并还原窗口；在画布内双击图片也可进入 / 退出全屏
 - **大图渲染**：512×512 瓦片 + mipmap 级联 + LRU 纹理池，万像素级大图分块解码与缩放
 - **两种主题**：深色 / 浅色 / 跟随 Windows 系统；设置自动保存到 `%APPDATA%\SimplePicViewer\settings.json`
 - **玻璃效果**：设置 → 外观可开启系统玻璃 / 亚克力背景（Windows 11 使用亚克力，Windows 10 使用窗口模糊），默认关闭；切换即时生效并保存，全屏时自动保持不透明背景，系统或图形后端不支持时自动禁用
@@ -68,6 +68,8 @@
 - Windows 安装版（per-user，免管理员），安装后提供开始菜单与桌面快捷方式
 - 注册右键菜单「用简单图片查看器打开」与「打开方式」列表项
 - 默认图片查看器引导：安装完成后拉起 Windows「默认应用」设置页，协助完成一次确认
+- 关于与更新：设置 → 关于显示版本、项目仓库（Gitee / GitHub）与开源协议；支持检查更新（Gitee / GitHub Releases，发布说明优先），发现新版本后可打开发行版页，或自动下载安装包并启动安装
+- 全局提示统一为 2 秒自动消失，不再久留遮挡画面
 
 ---
 
@@ -78,7 +80,7 @@
 | `←` / `→`、`PageUp` / `PageDown` | 上一张 / 下一张（当前目录内循环） |
 | `Home` / `End` | 首张 / 末张 |
 | `Tab`（按住 / 点按）、`空格` | 缩略图画廊 |
-| 滚轮 / 左键拖动 / 双击 | 缩放 / 平移 / 适应窗口与 100% 切换 |
+| 滚轮 / 左键拖动 / 双击图片 | 缩放 / 平移 / 进入、退出全屏 |
 | `0` / `1` | 适应窗口 / 100% |
 | `Ctrl+O` | 打开图片 |
 | `Ctrl+C` | 复制当前图片到剪贴板 |
@@ -92,7 +94,7 @@
 
 系统要求：**Windows 10 / 11 x64**。
 
-1. 运行安装包 `SimplePicViewer-Setup-20261230-2.exe`，按向导完成安装。
+1. 运行安装包 `SimplePicViewer-Setup-20261230-3.exe`，按向导完成安装。
 2. 安装向导的任务页默认勾选「将简单图片查看器设为默认图片查看器（安装完成后打开系统默认应用设置）」。
 3. 安装完成后会打开引导卡片并拉起 Windows「默认应用」设置页，按提示确认一次即可。
 
@@ -147,7 +149,7 @@ python scripts\verify_psd.py          # PSD/PSB 插件与样本自检（无界�
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
-# 自动递增版本号并输出：dist\SimplePicViewer-Setup-20261230-2.exe
+# 自动递增版本号并输出：dist\SimplePicViewer-Setup-20261230-3.exe
 # （scripts\out\ 同步生成；同一天再次运行自动递增为 -2、-3…）
 ```
 
@@ -188,6 +190,22 @@ picviewer/
 - **插件机制**：`plugins\<名字>\plugin.toml` + 动态库，启动时加载、可按插件单独开关并即时生效；插件接口位于 `crates/plugin_api`
 
 详细设计与实测记录见 `docs/` 目录。
+
+---
+
+## 仓库与下载
+
+- Gitee：[gitee.com/id0911/SimplePicViewer](https://gitee.com/id0911/SimplePicViewer)
+- GitHub：[github.com/976112643/SimplePicViewer](https://github.com/976112643/SimplePicViewer)
+- 发行版：在仓库的 Releases 页面下载最新 `SimplePicViewer-Setup-*.exe`；程序内「设置 → 关于 → 检查更新」也会提示新版本
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，Copyright (c) 2026 976112643。
+
+第三方组件遵循各自许可（见下方列表），其版权与许可声明归各自作者所有。
 
 ---
 

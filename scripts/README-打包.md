@@ -10,7 +10,7 @@ E:\0Projects\rust_projects\picviewer\
 ├── dist\
 │   ├── SimplePicViewer.exe
 │   ├── 使用说明.txt
-│   ├── SimplePicViewer-Setup-20261230-2.exe  # 打包后同步到 dist 的安装包（文件名由 VERSION 决定）
+│   ├── SimplePicViewer-Setup-20261230-3.exe  # 打包后同步到 dist 的安装包（文件名由 VERSION 决定）
 │   └── plugins\                     # 随包插件（安装清单按文件显式列出）
 │       ├── svg_decoder\             # SVG 解码
 │       └── psd_decoder\             # PSD / PSB 解码
@@ -43,7 +43,7 @@ E:\0Projects\rust_projects\picviewer\
 | 右键菜单文案 | 用简单图片查看器打开 |
 | 默认安装目录 | `{autopf}\SimplePicViewer`（per-user，即 `%LocalAppData%\Programs\SimplePicViewer`） |
 | 配置目录 | `%APPDATA%\SimplePicViewer\settings.json`（程序自身读写，安装脚本不创建；保存主题、玻璃效果开关与上次普通窗口尺寸） |
-| 安装包输出 | `SimplePicViewer-Setup-20261230-2.exe`（`SimplePicViewer-Setup-{#AppVersion}.exe`，随 VERSION 变化） |
+| 安装包输出 | `SimplePicViewer-Setup-20261230-3.exe`（`SimplePicViewer-Setup-{#AppVersion}.exe`，随 VERSION 变化） |
 | 版本号 | `VERSION`（根目录，`YYYYMMDD-N`）；`build.ps1` 自动按当天递增，Cargo.toml 写等价 semver `YYYY.MM.DD` |
 | 默认应用可选任务 | `defaultapp`（默认勾选）：安装完成后启动主程序 `--assoc-dialog`，打开引导卡片并拉起系统「默认应用」设置页 |
 | 默认应用命令行 | `SimplePicViewer.exe --assoc-dialog`（引导卡片 + 系统设置）；`SimplePicViewer.exe --set-default`（仅打开系统设置） |
@@ -96,8 +96,8 @@ Inno Setup 6 官网：https://jrsoftware.org/isdl.php （需本机已安装；�
 编译成功后，安装包位于（并同步一份到 `dist\`）：
 
 ```
-E:\0Projects\rust_projects\picviewer\scripts\out\SimplePicViewer-Setup-20261230-2.exe
-E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-20261230-2.exe
+E:\0Projects\rust_projects\picviewer\scripts\out\SimplePicViewer-Setup-20261230-3.exe
+E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-20261230-3.exe
 ```
 
 安装形态：**per-user**，免管理员；注册表全部写 `HKCU`，不写 `HKLM`。
@@ -107,7 +107,7 @@ E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-20261230-2.exe
 ### 静默安装
 
 ```powershell
-SimplePicViewer-Setup-20261230-2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+SimplePicViewer-Setup-20261230-3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 ```
 
 常用可选参数：

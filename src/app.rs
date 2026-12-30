@@ -30,6 +30,7 @@ use crate::render::{self, Camera, RenderRes, TilePool, TilesCallback};
 use crate::settings::Settings;
 use crate::theme::{Theme, ThemeMode};
 use crate::tiler::{Doc, TileKey, TileWorker};
+use crate::update::{UpdateEvent, UpdateInfo};
 
 const TITLE_H: f32 = 32.0;
 const BAR_H: f32 = 52.0;
@@ -583,6 +584,29 @@ enum Icon {
     Gear,
 }
 
+enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Error(String),
+    Downloading { downloaded: u64, total: Option<u64> },
+    Downloaded(PathBuf),
+    DownloadFailed(String),
+}
+
+struct UpdateUi {
+    status: UpdateStatus,
+    info: Option<UpdateInfo>,
+    rx: Option<Receiver<UpdateEvent>>,
+}
+
+impl Default for UpdateUi {
+    fn default() -> Self {
+        Self { status: UpdateStatus::Idle, info: None, rx: None }
+    }
+}
+
 pub struct App {
     settings: Settings,
     theme: Theme,
@@ -696,6 +720,8 @@ pub struct App {
     lat_frames: u64,
     lat_sum_ms: f64,
     lat_max_ms: f64,
+    /// 设置「关于」页的更新检查 / 下载状态
+    upd: UpdateUi,
 }
 
 impl App {
@@ -863,6 +889,7 @@ impl App {
             lat_frames: 0,
             lat_sum_ms: 0.0,
             lat_max_ms: 0.0,
+            upd: UpdateUi::default(),
         };
         {
             let gi = app.rs.adapter.get_info();
@@ -2632,9 +2659,10 @@ impl App {
                 // 「同一位置 ±6px 且间隔 <0.35s」判定，单击绝不触发缩放模式切换。
                 if resp.clicked() && !over_mm {
                     if let Some(pos) = resp.interact_pointer_pos() {
-                        // 缩略图画廊打开时，点画布空白处 = 收起画廊
+                        // 缩略图画廊打开时，点画布空白处 = 收起画廊（本次点击不参与双击判定）
                         if self.show_thumbs {
                             self.show_thumbs = false;
+                            self.last_click = None;
                         } else {
                             let now = Instant::now();
                             let is_dbl = match self.last_click {
@@ -2644,8 +2672,15 @@ impl App {
                                 None => false,
                             };
                             self.last_click = if is_dbl { None } else { Some((now, pos)) };
-                            if is_dbl {
-                                self.fit_camera();
+                            if is_dbl
+                                && self.mode == Mode::View
+                                && !self.show_settings
+                                && self.wizard.is_none()
+                                && self.ctx_menu.is_none()
+                            {
+                                // 常见看图习惯：画布内双击图片切换全屏（再次双击退出）；
+                                // 适应窗口仍由工具条「适应窗口」与数字键 0 负责。
+                                self.set_fullscreen(ctx, !self.fullscreen);
                             }
                         }
                     }
@@ -3434,7 +3469,7 @@ impl App {
         if !self.show_settings {
             return;
         }
-        const CATS: [&str; 5] = ["常规", "文件关联", "外观", "插件", "快捷键"];
+        const CATS: [&str; 6] = ["常规", "文件关联", "外观", "插件", "快捷键", "关于"];
         let theme = self.theme;
         let screen = ctx.screen_rect();
         // 弹窗：宽不超过 820、高不超过 600，小窗口时按屏幕留边缩放
@@ -3622,7 +3657,8 @@ impl App {
                                                             1 => self.assoc_section(ui),
                                                             2 => self.cat_appearance(ui),
                                                             3 => self.cat_plugins(ui),
-                                                            _ => cat_shortcuts(ui, &theme),
+                                                            4 => cat_shortcuts(ui, &theme),
+                                                            _ => self.cat_about(ui),
                                                         }
                                                         ui.add_space(16.0);
                                                     });
@@ -3877,7 +3913,356 @@ impl App {
             });
         }
     }
-/// 文件关联分区：分组卡片（首行三态全选 + 每组一行右侧当前默认程序）。
+    fn update_tick(&mut self, ctx: &egui::Context) {
+        let mut events: Vec<UpdateEvent> = Vec::new();
+        let mut disconnected = false;
+        if let Some(rx) = &self.upd.rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(e) => events.push(e),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for ev in events {
+            match ev {
+                UpdateEvent::Checked(res) => {
+                    self.upd.rx = None;
+                    match res {
+                        Ok(Some(info)) => {
+                            self.upd.info = Some(info);
+                            self.upd.status = UpdateStatus::Available;
+                        }
+                        Ok(None) => {
+                            self.upd.info = None;
+                            self.upd.status = UpdateStatus::UpToDate;
+                        }
+                        Err(e) => {
+                            self.upd.info = None;
+                            self.upd.status = UpdateStatus::Error(e);
+                        }
+                    }
+                }
+                UpdateEvent::DownloadProgress { downloaded, total } => {
+                    self.upd.status = UpdateStatus::Downloading { downloaded, total };
+                }
+                UpdateEvent::Downloaded(res) => {
+                    self.upd.rx = None;
+                    match res {
+                        Ok(path) => self.upd.status = UpdateStatus::Downloaded(path),
+                        Err(e) => self.upd.status = UpdateStatus::DownloadFailed(e),
+                    }
+                }
+            }
+        }
+        if disconnected && self.upd.rx.is_some() {
+            self.upd.rx = None;
+            match self.upd.status {
+                UpdateStatus::Checking => {
+                    self.upd.status = UpdateStatus::Error("更新检查意外中断".into())
+                }
+                UpdateStatus::Downloading { .. } => {
+                    self.upd.status = UpdateStatus::DownloadFailed("下载意外中断".into())
+                }
+                _ => {}
+            }
+        }
+        if self.upd.rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if self.upd.rx.is_some() {
+            return;
+        }
+        self.upd.status = UpdateStatus::Checking;
+        self.upd.info = None;
+        let (tx, rx) = channel();
+        self.upd.rx = Some(rx);
+        let current = crate::APP_VERSION.to_string();
+        std::thread::spawn(move || {
+            let res = crate::update::check_latest(&current);
+            let _ = tx.send(UpdateEvent::Checked(res));
+        });
+        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+
+    fn start_update_download(&mut self, ctx: &egui::Context) {
+        if self.upd.rx.is_some() {
+            return;
+        }
+        let Some(info) = self.upd.info.clone() else { return };
+        let Some(url) = info.asset_url.clone() else {
+            crate::system::open_url(&info.page_url);
+            return;
+        };
+        let file_name = info
+            .asset_name
+            .clone()
+            .unwrap_or_else(|| format!("SimplePicViewer-Setup-{}.exe", info.version));
+        let (tx, rx) = channel();
+        self.upd.rx = Some(rx);
+        self.upd.status = UpdateStatus::Downloading { downloaded: 0, total: None };
+        std::thread::spawn(move || {
+            let res = crate::update::download_file(&url, &file_name, |downloaded, total| {
+                let _ = tx.send(UpdateEvent::DownloadProgress { downloaded, total });
+            });
+            let _ = tx.send(UpdateEvent::Downloaded(res));
+        });
+        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+
+    fn run_update_installer(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        crate::log_line(&format!("[update] launch installer {}", path.display()));
+        crate::system::open_file_external(path);
+        // 先退出当前程序释放 exe 文件锁，安装器随后覆盖升级。
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn cat_about(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
+        let icon_tex = self.pick_icon_tex(44.0, ui.ctx().pixels_per_point()).cloned();
+        let mut do_check = false;
+        let mut do_download = false;
+        let mut do_install: Option<PathBuf> = None;
+        let mut open_url: Option<String> = None;
+
+        set_section_label(ui, &theme, "应用");
+        set_card(ui, &theme, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                match &icon_tex {
+                    Some(t) => {
+                        ui.painter().image(
+                            t.id(),
+                            ir,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                    None => paint_app_icon(ui.painter(), ir, &theme),
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(
+                        egui::RichText::new("简单图片查看器")
+                            .size(16.0)
+                            .strong()
+                            .color(theme.text),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("版本 v{}", crate::APP_VERSION))
+                            .size(12.0)
+                            .color(theme.accent_text),
+                    );
+                    ui.label(
+                        egui::RichText::new("纯 Rust 原生实现的 Windows 桌面图片查看器")
+                            .size(11.5)
+                            .color(theme.text_dim),
+                    );
+                });
+            });
+            ui.add_space(2.0);
+        });
+
+        set_section_label(ui, &theme, "更新");
+        set_card(ui, &theme, |ui| {
+            ui.add_space(2.0);
+            let (title, detail): (String, String) = match &self.upd.status {
+                UpdateStatus::Idle => (
+                    "检查是否有新版本".into(),
+                    "从 Gitee / GitHub Releases 获取最新版本；有安装包时可直接下载并安装。".into(),
+                ),
+                UpdateStatus::Checking => ("正在检查更新…".into(), String::new()),
+                UpdateStatus::UpToDate => (
+                    "已是最新版本".into(),
+                    format!("当前版本 v{}", crate::APP_VERSION),
+                ),
+                UpdateStatus::Available => {
+                    let info = self.upd.info.as_ref();
+                    (
+                        format!(
+                            "发现新版本 v{}",
+                            info.map(|i| i.version.as_str()).unwrap_or("?")
+                        ),
+                        match info {
+                            Some(i) if !i.notes.is_empty() => {
+                                format!("来源：{} Releases\n{}", i.source, i.notes)
+                            }
+                            Some(i) => format!("来源：{} Releases", i.source),
+                            None => String::new(),
+                        },
+                    )
+                }
+                UpdateStatus::Error(e) => ("检查更新失败".into(), e.clone()),
+                UpdateStatus::Downloading { downloaded, total } => {
+                    let detail = match total {
+                        Some(t) if *t > 0 => format!(
+                            "已下载 {:.1} / {:.1} MB（{}%）",
+                            *downloaded as f64 / 1048576.0,
+                            *t as f64 / 1048576.0,
+                            (*downloaded * 100 / *t).min(100)
+                        ),
+                        _ => format!("已下载 {:.1} MB", *downloaded as f64 / 1048576.0),
+                    };
+                    ("正在下载更新…".into(), detail)
+                }
+                UpdateStatus::Downloaded(_) => (
+                    "更新已下载".into(),
+                    "点击“安装更新”后将退出当前程序并启动安装程序。".into(),
+                ),
+                UpdateStatus::DownloadFailed(e) => ("下载失败".into(), e.clone()),
+            };
+            ui.label(egui::RichText::new(title).size(13.0).color(theme.text));
+            if !detail.is_empty() {
+                ui.add_space(3.0);
+                ui.label(egui::RichText::new(detail).size(11.0).color(theme.text_dim));
+            }
+            if let UpdateStatus::Downloading { downloaded, total } = &self.upd.status {
+                let ratio = match total {
+                    Some(t) if *t > 0 => (*downloaded as f32 / *t as f32).clamp(0.0, 1.0),
+                    _ => 0.0,
+                };
+                ui.add_space(8.0);
+                let (r, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 6.0),
+                    Sense::hover(),
+                );
+                ui.painter().rect_filled(r, Rounding::same(3.0), theme.control);
+                if ratio > 0.0 {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            r.min,
+                            Vec2::new(r.width() * ratio, r.height()),
+                        ),
+                        Rounding::same(3.0),
+                        theme.accent_fill,
+                    );
+                }
+            }
+            ui.add_space(9.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                match &self.upd.status {
+                    UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Error(_) => {
+                        if btn_primary(ui, "检查更新", &theme).clicked() {
+                            do_check = true;
+                        }
+                    }
+                    UpdateStatus::Checking | UpdateStatus::Downloading { .. } => {}
+                    UpdateStatus::Available => {
+                        let has_asset = self
+                            .upd
+                            .info
+                            .as_ref()
+                            .map(|i| i.asset_url.is_some())
+                            .unwrap_or(false);
+                        if has_asset {
+                            if btn_primary(ui, "下载并安装", &theme).clicked() {
+                                do_download = true;
+                            }
+                            if btn_secondary(ui, "打开发行版页", &theme).clicked() {
+                                open_url = self.upd.info.as_ref().map(|i| i.page_url.clone());
+                            }
+                        } else if btn_primary(ui, "打开发行版页", &theme).clicked() {
+                            open_url = self.upd.info.as_ref().map(|i| i.page_url.clone());
+                        }
+                        if btn_secondary(ui, "重新检查", &theme).clicked() {
+                            do_check = true;
+                        }
+                    }
+                    UpdateStatus::Downloaded(path) => {
+                        if btn_primary(ui, "安装更新", &theme).clicked() {
+                            do_install = Some(path.clone());
+                        }
+                        if btn_secondary(ui, "打开发行版页", &theme).clicked() {
+                            open_url = self.upd.info.as_ref().map(|i| i.page_url.clone());
+                        }
+                    }
+                    UpdateStatus::DownloadFailed(_) => {
+                        if btn_primary(ui, "重试下载", &theme).clicked() {
+                            do_download = true;
+                        }
+                        if btn_secondary(ui, "打开发行版页", &theme).clicked() {
+                            open_url = self.upd.info.as_ref().map(|i| i.page_url.clone());
+                        }
+                        if btn_secondary(ui, "检查更新", &theme).clicked() {
+                            do_check = true;
+                        }
+                    }
+                }
+            });
+            ui.add_space(2.0);
+        });
+
+        set_section_label(ui, &theme, "项目与反馈");
+        set_card(ui, &theme, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if btn_secondary(ui, "Gitee 仓库", &theme).clicked() {
+                    open_url = Some(crate::update::GITEE_REPO_PAGE.into());
+                }
+                if btn_secondary(ui, "GitHub 仓库", &theme).clicked() {
+                    open_url = Some(crate::update::GITHUB_REPO_PAGE.into());
+                }
+            });
+            ui.add_space(7.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{}  ·  {}",
+                    crate::update::GITEE_REPO,
+                    crate::update::GITHUB_REPO
+                ))
+                .size(11.0)
+                .color(theme.text_dim),
+            );
+        });
+
+        set_section_label(ui, &theme, "开源协议");
+        set_card(ui, &theme, |ui| {
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new("MIT License").size(13.0).color(theme.text));
+            ui.add_space(3.0);
+            ui.label(
+                egui::RichText::new("Copyright (c) 2026 976112643")
+                    .size(11.0)
+                    .color(theme.text_dim),
+            );
+            ui.add_space(3.0);
+            ui.label(
+                egui::RichText::new("本项目基于 MIT 协议开源，第三方组件遵循各自许可。")
+                    .size(11.0)
+                    .color(theme.text_dim),
+            );
+        });
+
+        if do_check {
+            self.start_update_check(ui.ctx());
+        }
+        if do_download {
+            self.start_update_download(ui.ctx());
+        }
+        if let Some(path) = do_install {
+            self.run_update_installer(ui.ctx(), &path);
+        }
+        if let Some(url) = open_url {
+            if !url.is_empty() {
+                crate::system::open_url(&url);
+            }
+        }
+    }
+
+    /// 文件关联分区：分组卡片（首行三态全选 + 每组一行右侧当前默认程序）。
     fn assoc_section(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
         let groups = crate::assoc::FORMAT_GROUPS;
@@ -4406,7 +4791,8 @@ impl App {
 
     fn toast(&mut self, ctx: &egui::Context) {
         let Some((msg, t)) = &self.error else { return };
-        if t.elapsed().as_secs_f32() > 6.0 {
+        // 统一提示类 toast 只短暂停留 2 秒，避免长时间遮挡画面/打扰操作。
+        if t.elapsed().as_secs_f32() > 2.0 {
             self.error = None;
             return;
         }
@@ -5172,7 +5558,7 @@ impl App {
                         _ => {
                             self.show_thumbs = false;
                             self.show_settings = true;
-                            self.settings_cat = self.shot_cat.unwrap_or(1).min(4);
+                            self.settings_cat = self.shot_cat.unwrap_or(1).min(5);
                         }
                     }
                     self.shot_armed = true;
@@ -5376,6 +5762,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.poll_system_theme(ctx);
+        self.update_tick(ctx);
         self.title_bar(ctx);
         // 上报原生命中参数：标题栏高度、可拖动区右边界（排除按钮组）、全屏时禁用
         crate::wndhook::set_layout(
@@ -6022,7 +6409,7 @@ fn key_row(ui: &mut egui::Ui, theme: &Theme, key: &str, desc: &str) {
     );
 }
 
-/// 设置页左侧分类小图标（16px 栅格手绘：滑块 / 链接 / 外观 / 插件 / 键盘）。
+/// 设置页左侧分类小图标（16px 栅格手绘：滑块 / 链接 / 外观 / 插件 / 键盘 / 关于）。
 fn paint_set_nav_icon(p: &egui::Painter, c: Pos2, idx: usize, color: Color32) {
     let s = Stroke::new(1.4, color);
     match idx {
@@ -6059,7 +6446,7 @@ fn paint_set_nav_icon(p: &egui::Painter, c: Pos2, idx: usize, color: Color32) {
             );
             p.line_segment([Pos2::new(c.x, c.y + 3.0), Pos2::new(c.x, c.y + 6.0)], s);
         }
-        _ => {
+        4 => {
             let b = Rect::from_min_size(Pos2::new(c.x - 6.5, c.y - 4.2), Vec2::new(13.0, 8.4));
             p.rect_stroke(b, Rounding::same(2.0), s);
             p.line_segment(
@@ -6069,6 +6456,15 @@ fn paint_set_nav_icon(p: &egui::Painter, c: Pos2, idx: usize, color: Color32) {
             for kx in [-3.2f32, 0.0, 3.2] {
                 p.circle_filled(Pos2::new(c.x + kx, c.y - 1.4), 0.8, color);
             }
+        }
+        _ => {
+            // 关于：信息圆圈 + i
+            p.circle_stroke(c, 6.0, s);
+            p.circle_filled(Pos2::new(c.x, c.y - 2.6), 1.0, color);
+            p.line_segment(
+                [Pos2::new(c.x, c.y - 0.2), Pos2::new(c.x, c.y + 3.2)],
+                Stroke::new(1.5, color),
+            );
         }
     }
 }

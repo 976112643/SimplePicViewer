@@ -34,6 +34,7 @@ mod settings;
 mod system;
 mod theme;
 mod tiler;
+mod update;
 mod wndhook;
 
 use std::path::PathBuf;
@@ -141,6 +142,7 @@ fn main() -> eframe::Result<()> {
     let mut present_arg: Option<String> = None;
     let mut assoc_dialog = false;
     let mut set_default = false;
+    let mut update_check = false;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -148,6 +150,7 @@ fn main() -> eframe::Result<()> {
                 println!("SimplePicViewer {}", APP_VERSION);
                 return Ok(());
             }
+            "--update-check" => update_check = true,
             "--present" => {
                 present_arg = args.next();
             }
@@ -244,6 +247,25 @@ fn main() -> eframe::Result<()> {
                 }
             }
         }
+    }
+
+    // 更新检查自检（不打 GUI；用于排查网络/接口问题）
+    if update_check {
+        match update::check_latest(APP_VERSION) {
+            Ok(Some(u)) => {
+                println!(
+                    "UPDATE {} -> {} source={} page={} asset={}",
+                    APP_VERSION,
+                    u.version,
+                    u.source,
+                    u.page_url,
+                    u.asset_url.unwrap_or_else(|| "(无安装包资产)".into())
+                );
+            }
+            Ok(None) => println!("UPDATE {} 已是最新版本", APP_VERSION),
+            Err(e) => println!("UPDATE 检查失败：{e}"),
+        }
+        return Ok(());
     }
 
     // 解码自检（含自带 HEIC/RAW 库），不打 GUI

@@ -57,6 +57,14 @@ struct ShFileOpStructW {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn SHFileOperationW(lpfileop: *mut ShFileOpStructW) -> i32;
+    fn ShellExecuteW(
+        hwnd: isize,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -183,6 +191,38 @@ pub fn reveal_in_explorer(path: &Path) {
     let _ = Command::new("explorer.exe")
         .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn();
+}
+
+/// 用系统默认浏览器打开网址。
+pub fn open_url(url: &str) {
+    let op = wide("open");
+    let target = wide(url);
+    unsafe {
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        );
+    }
+}
+
+/// 用系统默认方式运行文件（更新时启动下载好的安装包）。
+pub fn open_file_external(path: &Path) {
+    let op = wide("open");
+    let target = wide(&path.to_string_lossy());
+    unsafe {
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        );
+    }
 }
 
 /// 系统「打开图片」文件选择框（GetOpenFileNameW）。取消返回 None。

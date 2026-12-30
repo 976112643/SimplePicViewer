@@ -1,5 +1,5 @@
 ; =============================================================================
-; 简单图片查看器 20261230-2 — Inno Setup 安装脚本
+; 简单图片查看器 20261230-3 — Inno Setup 安装脚本
 ;
 ; 版本号由仓库根目录 VERSION 统一维护（日期 + 当日版数，由 scripts\version.ps1 自动递增并
 ; 同步本脚本的 AppVersion 默认值）；build.ps1 也可用 /DAppVersion=... 在编译期覆盖。
@@ -19,7 +19,7 @@
 
 #define AppName "简单图片查看器"
 #ifndef AppVersion
-#define AppVersion "20261230-2"
+#define AppVersion "20261230-3"
 #endif
 #define AppExe "SimplePicViewer.exe"
 #define ProgID "SimplePicViewer.Image"
@@ -52,6 +52,8 @@ OutputBaseFilename=SimplePicViewer-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; 覆盖升级时若主程序仍在运行，由安装器通过 Restart Manager 关闭并继续安装
+CloseApplications=yes
 ; 安装/卸载后通知 Shell 刷新「打开方式」列表与右键菜单（只做刷新，不改默认应用）
 ChangesAssociations=yes
 ArchitecturesAllowed=x64compatible
@@ -71,6 +73,8 @@ Name: "launchicon"; Description: "安装完成后启动简单图片查看器"; G
 ; 单文件 exe，无附带 DLL、无 VC 运行库依赖（Rust + MSVC 静态 CRT）
 Source: "..\_target\release\SimplePicViewer.exe"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
 Source: "..\dist\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
+; 开源协议（MIT），随安装目录附带
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; 应用图标（与 exe 资源内嵌图标同一套），供快捷方式与卸载项引用
 Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; 随包插件：按清单显式安装（SVG / PSD 解码插件），卸载只删随包文件与空目录，用户自行添加的插件保留
