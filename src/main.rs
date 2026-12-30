@@ -437,6 +437,11 @@ fn main() -> eframe::Result<()> {
     // 空窗口也要先付这 320MB 的提交量。改成 MemoryUsage 后堆块按 8MB / 4MB 起步、不够再扩，
     // 瓦片本身只有 1MB 一块，够用。
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    // 固定 DX12 + DirectComposition 合成交换链（见 vendor/wgpu-hal 补丁，交换链固定用
+    // DXGI_ALPHA_MODE_PREMULTIPLIED 创建）：支持预乘透明（玻璃效果），且不会被 NVIDIA
+    // Overlay 当作游戏会话在全屏时判定为游戏并弹 Alt+Z 提示；同时避开 Vulkan 透明交换链
+    // 在 NVIDIA 提示出现时整窗泛白的驱动问题。
+    wgpu_options.supported_backends = eframe::wgpu::Backends::DX12;
     let egui_descriptor = wgpu_options.device_descriptor.clone();
     wgpu_options.device_descriptor = std::sync::Arc::new(move |adapter| {
         let mut desc = egui_descriptor(adapter);

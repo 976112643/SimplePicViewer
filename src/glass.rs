@@ -7,8 +7,9 @@
 //!   材质切换闪烁）；
 //! - 更低版本、远程桌面会话或 DWM 未开启：安全降级为普通背景，不报错。
 //!
-//! 透明通道依赖 wgpu 交换链的 `PreMultiplied` 合成模式（wgpu 22 下仅 Vulkan 后端声明支持，
-//! DX12 后端只有 Opaque）。启动时用临时表面探测当前后端的 alpha 能力，不支持时玻璃开关保持禁用。
+//! 透明通道依赖 wgpu 交换链的 `PreMultiplied` 合成模式：DX12 后端通过 vendor/wgpu-hal
+//! 补丁走 DirectComposition 合成交换链（支持预乘透明，且不会被 NVIDIA Overlay 识别成游戏）。
+//! 启动时确认当前是 DX12 且系统有 dcomp.dll，否则玻璃开关保持禁用。
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -40,6 +41,16 @@ struct WinCompAttrData {
 }
 
 #[repr(C)]
+struct DwmBlurBehind {
+    flags: u32,
+    enable: i32,
+    blur_region: isize,
+    transition_on_maximized: i32,
+}
+
+const DWM_BB_ENABLE: u32 = 0x1;
+
+#[repr(C)]
 struct OsVersionInfoW {
     size: u32,
     major: u32,
@@ -60,6 +71,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn DwmSetWindowAttribute(hwnd: isize, attr: i32, pv: *const c_void, cb: u32) -> i32;
     fn DwmIsCompositionEnabled(enabled: *mut i32) -> i32;
+    fn DwmEnableBlurBehindWindow(hwnd: isize, data: *const DwmBlurBehind) -> i32;
 }
 
 #[link(name = "user32")]
@@ -177,6 +189,17 @@ pub fn apply(hwnd: isize, on: bool, dark: bool) -> bool {
         if let Some(_) = swca() {
             let _ = swca_set(hwnd, ACCENT_DISABLED, 0, 0);
         }
+        // 清掉 winit 创建透明窗口时调用的 DwmEnableBlurBehindWindow（空区域），否则普通背景
+        // 也会被 DWM 当成全透明客户端区域，透出桌面。
+        let bb = DwmBlurBehind {
+            flags: DWM_BB_ENABLE,
+            enable: 0,
+            blur_region: 0,
+            transition_on_maximized: 0,
+        };
+        unsafe {
+            let _ = DwmEnableBlurBehindWindow(hwnd, &bb);
+        }
         return true;
     }
 
@@ -209,58 +232,19 @@ pub fn apply(hwnd: isize, on: bool, dark: bool) -> bool {
     swca_set(hwnd, ACCENT_ENABLE_BLURBEHIND, 2, 0)
 }
 
-/// 用临时 wgpu 表面探测当前窗口/后端是否支持 `PreMultiplied` 透明合成。
-pub fn probe_transparent_surface(hwnd: isize, backend: eframe::wgpu::Backend) -> bool {
-    use eframe::wgpu;
-    use eframe::wgpu::rwh::{
-        RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
-    };
-    if hwnd == 0 {
+/// 当前后端是否支持透明合成：DX12 走 vendor/wgpu-hal 的 DirectComposition 交换链，
+/// 交换链以 `DXGI_ALPHA_MODE_PREMULTIPLIED` 创建，支持预乘透明。
+/// 不再临时创建第二个 wgpu 表面探测（同一窗口重复挂 DComp visual 会抢走主表面的内容）。
+pub fn probe_transparent_surface(_hwnd: isize, backend: eframe::wgpu::Backend) -> bool {
+    if backend != eframe::wgpu::Backend::Dx12 {
         return false;
     }
-    let Some(nz) = std::num::NonZeroIsize::new(hwnd) else {
-        return false;
-    };
-    let backends = match backend {
-        wgpu::Backend::Vulkan => wgpu::Backends::VULKAN,
-        wgpu::Backend::Dx12 => wgpu::Backends::DX12,
-        wgpu::Backend::Gl => wgpu::Backends::GL,
-        _ => wgpu::Backends::PRIMARY,
-    };
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..Default::default() });
-    let mut wh = Win32WindowHandle::new(nz);
-    // Vulkan 后端的窗口表面创建要求带 Win32 hinstance。
-    let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
-    wh.hinstance = std::num::NonZeroIsize::new(hinst);
-    let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-        raw_display_handle: RawDisplayHandle::Windows(WindowsDisplayHandle::new()),
-        raw_window_handle: RawWindowHandle::Win32(wh),
-    };
-    let surface = match unsafe { instance.create_surface_unsafe(target) } {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-    let options = wgpu::RequestAdapterOptions {
-        compatible_surface: Some(&surface),
-        ..Default::default()
-    };
-    let adapter = block_on(instance.request_adapter(&options));
-    let Some(adapter) = adapter else {
-        return false;
-    };
-    let caps = surface.get_capabilities(&adapter);
-    caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-}
-
-fn block_on<F: std::future::Future>(fut: F) -> F::Output {
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
-    let mut fut = pin!(fut);
-    let mut cx = Context::from_waker(Waker::noop());
-    loop {
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(v) => return v,
-            Poll::Pending => std::thread::sleep(std::time::Duration::from_millis(1)),
+    // dcomp.dll 自带于 Win10 1803+，再确认入口存在。
+    unsafe {
+        let module = LoadLibraryA(c"dcomp.dll".as_ptr() as *const u8);
+        if module == 0 {
+            return false;
         }
+        GetProcAddress(module, c"DCompositionCreateDevice2".as_ptr() as *const u8) != 0
     }
 }

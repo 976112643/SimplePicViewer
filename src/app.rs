@@ -872,11 +872,9 @@ impl App {
             ));
         }
         {
-            let applied = if app.glass_on {
-                crate::glass::apply(hwnd, true, app.theme.is_light())
-            } else {
-                false
-            };
+            // 无论开关都调用：关闭时清掉 winit 透明窗口遗留的 Dwm blur-behind，
+            // 避免 DComp 不透明画面下仍被 DWM 透出桌面。
+            let applied = crate::glass::apply(hwnd, app.glass_on, app.theme.is_light());
             crate::log_line(&format!(
                 "[glass] requested={} effective={} possible={} applied={} backend={:?} build={} light={} note={:?}",
                 app.settings.glass,

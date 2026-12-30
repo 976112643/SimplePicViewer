@@ -20,6 +20,9 @@ plugin_api = { path = "crates/plugin_api" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
+# 只启用 DX12：经 vendor/wgpu-hal 补丁走 DirectComposition 合成交换链（强制预乘透明，
+# 不会被 NVIDIA Overlay 识别为游戏会话）；不再使用 Vulkan/GL。
+wgpu = { version = "22.1.0", default-features = false, features = ["dx12"] }
 windows = { version = "0.58.0", features = [
   "Win32_Graphics_Imaging",
   "Win32_System_Com",
@@ -36,6 +39,10 @@ windows = { version = "0.58.0", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
+egui-winit = { path = "vendor/egui-winit" }
 
 [profile.release]
 lto = "fat"

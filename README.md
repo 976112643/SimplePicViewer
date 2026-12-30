@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-20261230-1-4C9EFF?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-20261230-2-4C9EFF?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square">
   <img alt="renderer" src="https://img.shields.io/badge/renderer-egui%20%2B%20wgpu-0F766E?style=flat-square">
@@ -92,7 +92,7 @@
 
 系统要求：**Windows 10 / 11 x64**。
 
-1. 运行安装包 `SimplePicViewer-Setup-20261230-1.exe`，按向导完成安装。
+1. 运行安装包 `SimplePicViewer-Setup-20261230-2.exe`，按向导完成安装。
 2. 安装向导的任务页默认勾选「将简单图片查看器设为默认图片查看器（安装完成后打开系统默认应用设置）」。
 3. 安装完成后会打开引导卡片并拉起 Windows「默认应用」设置页，按提示确认一次即可。
 
@@ -147,7 +147,7 @@ python scripts\verify_psd.py          # PSD/PSB 插件与样本自检（无界�
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
-# 自动递增版本号并输出：dist\SimplePicViewer-Setup-20261230-1.exe
+# 自动递增版本号并输出：dist\SimplePicViewer-Setup-20261230-2.exe
 # （scripts\out\ 同步生成；同一天再次运行自动递增为 -2、-3…）
 ```
 

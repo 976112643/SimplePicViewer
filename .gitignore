@@ -7,5 +7,8 @@
 /_deltest
 /_deltest_bak
 
-# 本地第三方静态库与源码树（LibRaw / libheif / libde265），不入库
-/vendor
+# 本地第三方静态库与源码树（LibRaw / libheif / libde265），不入库；
+# 仅 vendor/wgpu-hal（22.0.0 + DirectComposition 补丁）需要入库随仓库构建
+/vendor/*
+!/vendor/wgpu-hal/
+!/vendor/egui-winit/
