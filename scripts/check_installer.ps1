@@ -127,8 +127,8 @@ $version = ''
 if (Test-Path -LiteralPath $versionPath) {
     $version = (Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8).Trim()
 }
-$verOk = $version -match '^\d{8}-[1-9]\d*$'
-Add-Check $verOk 'VERSION 为「日期 + 当日版数」格式（YYYYMMDD-N）' "VERSION=$version"
+$verOk = $version -match '^\d{8}\d{2}$'
+Add-Check $verOk 'VERSION 为「YYYYMMDDNN」格式（8 位日期 + 2 位当日版数）' "VERSION=$version"
 Add-Check ($null -ne $issAppVersion -and $issAppVersion -eq $version) '安装脚本 AppVersion 与 VERSION 一致' "iss=$issAppVersion VERSION=$version"
 Add-Check ($issExpanded -match [regex]::Escape("OutputBaseFilename=SimplePicViewer-Setup-$version")) '安装包输出名使用日期 + 当日版数' "SimplePicViewer-Setup-$version.exe"
 

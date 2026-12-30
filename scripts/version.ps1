@@ -1,4 +1,4 @@
-# version.ps1 — 维护「日期 + 当日版数」版本号（格式 YYYYMMDD-N，如 20261230-1）。
+# version.ps1 — 维护「日期 + 当日版数」版本号（格式 YYYYMMDDNN，如 2026123003）。
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\version.ps1 -Show
@@ -8,11 +8,11 @@
 #       最后输出新版本号。
 #
 # 递增规则：
-#   - VERSION 的日期不是今天（或文件不存在/格式无效）：重置为「今天日期-1」；
-#   - VERSION 日期是今天：当日版数 +1（如 20261230-1 → 20261230-2）。
+#   - VERSION 的日期不是今天（或文件不存在/格式无效）：重置为「今天日期 + 01」；
+#   - VERSION 日期是今天：当日版数 +1（如 2026123003 → 2026123004）。
 #
 # 说明：Cargo.toml 的 package version 受 semver 限制，写入与日期等价的
-#       合法形式 YYYY.MM.DD；完整「日期-当日版数」以根目录 VERSION 为准。
+#       合法形式 YYYY.MM.DD；完整「日期 + 当日版数」（YYYYMMDDNN）以根目录 VERSION 为准。
 
 param(
     [switch]$Bump,
@@ -38,7 +38,11 @@ if (Test-Path -LiteralPath $versionPath) {
     $current = (Read-Text $versionPath).Trim()
 }
 
-$m = [regex]::Match($current, '^(\d{8})-([1-9]\d*)$')
+$m = [regex]::Match($current, '^(\d{8})(\d{2})$')
+if (-not $m.Success) {
+    # 兼容旧格式 YYYYMMDD-N，下一次递增起统一输出 YYYYMMDDNN
+    $m = [regex]::Match($current, '^(\d{8})-([1-9]\d*)$')
+}
 if (-not $m.Success) {
     $current = ''
     $curDate = ''
@@ -50,7 +54,7 @@ if (-not $m.Success) {
 
 if ($Show -and -not $Bump) {
     if ($current -eq '') {
-        Write-Host 'VERSION 文件缺失或格式无效（应为 YYYYMMDD-N）'
+        Write-Host 'VERSION 文件缺失或格式无效（应为 YYYYMMDDNN）'
         exit 1
     }
     Write-Output $current
@@ -64,9 +68,13 @@ if (-not $Bump) {
 
 $today = Get-Date -Format 'yyyyMMdd'
 if ($curDate -eq $today) {
-    $newVersion = '{0}-{1}' -f $today, ($curBuild + 1)
+    if ($curBuild -ge 99) {
+        Write-Host '当日版本数已达上限（99），无法继续递增'
+        exit 1
+    }
+    $newVersion = '{0}{1:00}' -f $today, ($curBuild + 1)
 } else {
-    $newVersion = '{0}-1' -f $today
+    $newVersion = '{0}01' -f $today
 }
 
 Write-Text $versionPath ($newVersion + "`n")

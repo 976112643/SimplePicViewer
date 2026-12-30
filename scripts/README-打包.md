@@ -4,13 +4,13 @@
 
 ```
 E:\0Projects\rust_projects\picviewer\
-├── VERSION                            # 版本号唯一来源（YYYYMMDD-N，如 20261230-1）
+├── VERSION                            # 版本号唯一来源（YYYYMMDDNN，如 2026123003）
 ├── _target\release\
 │   └── SimplePicViewer.exe          # 主程序（cargo build --release --target-dir _target 产物；单文件，无 DLL、无 VC 运行库依赖）
 ├── dist\
 │   ├── SimplePicViewer.exe
 │   ├── 使用说明.txt
-│   ├── SimplePicViewer-Setup-20261230-3.exe  # 打包后同步到 dist 的安装包（文件名由 VERSION 决定）
+│   ├── SimplePicViewer-Setup-2026123003.exe  # 打包后同步到 dist 的安装包（文件名由 VERSION 决定）
 │   └── plugins\                     # 随包插件（安装清单按文件显式列出）
 │       ├── svg_decoder\             # SVG 解码
 │       └── psd_decoder\             # PSD / PSB 解码
@@ -43,8 +43,8 @@ E:\0Projects\rust_projects\picviewer\
 | 右键菜单文案 | 用简单图片查看器打开 |
 | 默认安装目录 | `{autopf}\SimplePicViewer`（per-user，即 `%LocalAppData%\Programs\SimplePicViewer`） |
 | 配置目录 | `%APPDATA%\SimplePicViewer\settings.json`（程序自身读写，安装脚本不创建；保存主题、玻璃效果开关与上次普通窗口尺寸） |
-| 安装包输出 | `SimplePicViewer-Setup-20261230-3.exe`（`SimplePicViewer-Setup-{#AppVersion}.exe`，随 VERSION 变化） |
-| 版本号 | `VERSION`（根目录，`YYYYMMDD-N`）；`build.ps1` 自动按当天递增，Cargo.toml 写等价 semver `YYYY.MM.DD` |
+| 安装包输出 | `SimplePicViewer-Setup-2026123003.exe`（`SimplePicViewer-Setup-{#AppVersion}.exe`，随 VERSION 变化） |
+| 版本号 | `VERSION`（根目录，`YYYYMMDDNN`）；`build.ps1` 自动按当天递增，Cargo.toml 写等价 semver `YYYY.MM.DD` |
 | 默认应用可选任务 | `defaultapp`（默认勾选）：安装完成后启动主程序 `--assoc-dialog`，打开引导卡片并拉起系统「默认应用」设置页 |
 | 默认应用命令行 | `SimplePicViewer.exe --assoc-dialog`（引导卡片 + 系统设置）；`SimplePicViewer.exe --set-default`（仅打开系统设置） |
 
@@ -58,7 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 
 脚本按顺序自动完成：
 
-1. 调用 `scripts\version.ps1 -Bump`：按当前日期递增根目录 `VERSION`（同一天再次出包自动从 `YYYYMMDD-1` 变为 `YYYYMMDD-2`，换天重置为当天 `-1`），并同步：
+1. 调用 `scripts\version.ps1 -Bump`：按当前日期递增根目录 `VERSION`（同一天再次出包自动从 `2026123003` 变为 `2026123004`，换天重置为当天 `01`），并同步：
    - `Cargo.toml` 的 package version（日期等价 semver，如 `2026.12.30`）
    - `scripts\SimplePicViewer.iss` 的 `AppVersion` 默认值与注释版本
    - `README.md` 版本徽章与安装包文件名示例
@@ -96,8 +96,8 @@ Inno Setup 6 官网：https://jrsoftware.org/isdl.php （需本机已安装；�
 编译成功后，安装包位于（并同步一份到 `dist\`）：
 
 ```
-E:\0Projects\rust_projects\picviewer\scripts\out\SimplePicViewer-Setup-20261230-3.exe
-E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-20261230-3.exe
+E:\0Projects\rust_projects\picviewer\scripts\out\SimplePicViewer-Setup-2026123003.exe
+E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-2026123003.exe
 ```
 
 安装形态：**per-user**，免管理员；注册表全部写 `HKCU`，不写 `HKLM`。
@@ -107,7 +107,7 @@ E:\0Projects\rust_projects\picviewer\dist\SimplePicViewer-Setup-20261230-3.exe
 ### 静默安装
 
 ```powershell
-SimplePicViewer-Setup-20261230-3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+SimplePicViewer-Setup-2026123003.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 ```
 
 常用可选参数：

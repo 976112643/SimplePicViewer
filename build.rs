@@ -58,7 +58,7 @@ fn main() {
     let lib = root.join("vendor").join("lib");
     println!("cargo:rerun-if-changed={}", lib.display());
 
-    // 版本号唯一来源：仓库根目录 VERSION（格式 YYYYMMDD-N）。
+    // 版本号唯一来源：仓库根目录 VERSION（格式 YYYYMMDDNN）。
     let version_file = root.join("VERSION");
     println!("cargo:rerun-if-changed={}", version_file.display());
     let app_version = std::fs::read_to_string(&version_file)

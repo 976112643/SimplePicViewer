@@ -1,7 +1,7 @@
 //! 更新检查与安装包下载。
 //!
 //! - 通过系统自带 WinHTTP 访问 Gitee / GitHub 的公开 Releases API（不引入第三方网络库）；
-//! - 版本号统一按 `YYYYMMDD-N` 比较，兼容带 `v` 前缀的 tag；
+//! - 版本号统一按 `YYYYMMDDNN`（8 位日期 + 2 位当日版数）比较，兼容旧格式 `YYYYMMDD-N` 与 `v` 前缀；
 //! - 优先选择带 `SimplePicViewer-Setup-*.exe` 资产的新版本，没有资产时退化为打开
 //!   对应发行版页面；两个仓库都不可用或没有 Release 时，回退读取仓库根目录 VERSION。
 
@@ -20,7 +20,7 @@ pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/976112643/SimplePicVi
 
 #[derive(Clone, Debug)]
 pub struct UpdateInfo {
-    /// 统一格式版本号：`YYYYMMDD-N`
+    /// 统一格式版本号：`YYYYMMDDNN`（8 位日期 + 2 位当日版数）
     pub version: String,
     /// `Gitee` / `GitHub`
     pub source: String,
@@ -227,36 +227,36 @@ fn find_installer_asset(assets: Option<&Vec<Value>>) -> (Option<String>, Option<
     }
 }
 
-/// 解析 `YYYYMMDD-N`（兼容 `v` 前缀、`YYYY.MM.DD` 这类 semver 形态的旧版本 → 忽略）。
+/// 解析版本号并规范化为 `YYYYMMDDNN`：
+/// - 新格式：`YYYYMMDDNN`（10 位纯数字，8 位日期 + 2 位当日版数）；
+/// - 兼容旧格式：`YYYYMMDD-N`；
+/// - 兼容 `v` 前缀；`0.1.0` 这类旧 semver 忽略。
 pub fn normalize_version(s: &str) -> Option<String> {
     let t = s.trim().trim_start_matches(['v', 'V']).trim();
     let (date, seq) = version_key(t)?;
-    Some(format!("{date:08}-{seq}"))
+    Some(format!("{date:08}{seq:02}"))
 }
 
 fn version_key(s: &str) -> Option<(u32, u32)> {
     let t = s.trim().trim_start_matches(['v', 'V']).trim();
-    let (left, right) = match t.split_once('-') {
-        Some((a, b)) => (a, Some(b)),
-        None => (t, None),
-    };
-    let digits: String = left.chars().filter(|c| c.is_ascii_digit()).collect();
-    // 只认 8 位日期版本；旧 semver（0.1.0）不作为更新候选。
-    if digits.len() != 8 || left.chars().any(|c| !c.is_ascii_digit() && c != '.') {
+    if let Some((left, right)) = t.split_once('-') {
+        // 旧格式 YYYYMMDD-N（同时兼容 2026.12.30-3 这种带点写法）
+        let digits: String = left.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() != 8 || left.chars().any(|c| !c.is_ascii_digit() && c != '.') {
+            return None;
+        }
+        let date: u32 = digits.parse().ok()?;
+        let d: String = right.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let seq = if d.is_empty() { 0 } else { d.parse().ok()? };
+        return Some((date, seq));
+    }
+    // 新格式 YYYYMMDDNN：必须为纯数字且至少 10 位（8 位日期 + 至少 2 位序号）；
+    // 旧 semver（0.1.0）含点号，直接忽略。
+    if t.len() < 10 || !t.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let date: u32 = digits.parse().ok()?;
-    let seq = match right {
-        Some(r) => {
-            let d: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if d.is_empty() {
-                0
-            } else {
-                d.parse().ok()?
-            }
-        }
-        None => 0,
-    };
+    let date: u32 = t[..8].parse().ok()?;
+    let seq: u32 = t[8..].parse().ok()?;
     Some((date, seq))
 }
 
@@ -615,11 +615,14 @@ mod tests {
 
     #[test]
     fn version_compare_works() {
-        assert_eq!(normalize_version("20261230-2"), Some("20261230-2".into()));
-        assert_eq!(normalize_version("v20261230-10"), Some("20261230-10".into()));
-        assert!(version_newer("20261230-3", "20261230-2"));
-        assert!(!version_newer("20261230-2", "20261230-2"));
-        assert!(version_newer("20261231-1", "20261230-9"));
+        assert_eq!(normalize_version("2026123003"), Some("2026123003".into()));
+        assert_eq!(normalize_version("v2026123010"), Some("2026123010".into()));
+        assert_eq!(normalize_version("20261230-3"), Some("2026123003".into()));
+        assert!(version_newer("2026123004", "2026123003"));
+        assert!(!version_newer("2026123003", "2026123003"));
+        assert!(version_newer("2026123101", "2026123099"));
+        assert!(!version_newer("2026123003", "20261230-3"));
+        assert!(version_newer("2026123004", "20261230-3"));
         assert_eq!(normalize_version("0.1.0"), None);
     }
 }
